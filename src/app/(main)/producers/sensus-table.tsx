@@ -20,6 +20,7 @@ import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@
 import { PlusCircle, Search } from "lucide-react";
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { useAuth } from '@/contexts/auth-context';
 
 interface SensusData {
     FatherCard: string;
@@ -48,6 +49,7 @@ interface SensusData {
 }
 
 export default function SensusTable() {
+  const { user } = useAuth();
   const [searchTerm, setSearchTerm] = useState('');
   const [sensusData, setSensusData] = useState<SensusData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -265,64 +267,116 @@ export default function SensusTable() {
     return new URL(candidateLogoPaths[candidateLogoPaths.length - 1], window.location.origin).href;
   };
 
-  // Export CSV, context-aware (all or filtered)
-  const exportCsv = async (rows: SensusData[], opts?: { all?: boolean }) => {
-    if (!rows || rows.length === 0) return;
-    const logoUrl = await resolveLogoUrl();
-    const reportTitle = getReportTitle(rows, opts);
-    const headers = [
-      'Producer Code','Producer Name','Farm Name','Comm','Cultivar','Variety','Orchard','PUC','Big Status','Plant year','Onderstam','TreeWidth','RowWidth','TreeCount','Ha','HaBearing','Released','Fruit Grp'
-    ];
-    const escape = (v: any) => {
-      if (v === null || v === undefined) return '';
-      const s = String(v).replace(/"/g, '""');
-      return `"${s}"`;
-    };
+  // Export Excel (.xlsx), context-aware (all or filtered) — replaces the old CSV export
+  const exportExcel = async (rows: SensusData[], opts?: { all?: boolean }) => {
+    const dataRows = opts?.all ? sensusData : rows;
+    if (!dataRows || dataRows.length === 0) return;
 
-    // First lines: metadata (report title, company, exported by, date, logo URL)
+    const ExcelJS = (await import('exceljs')).default;
+    const reportTitle = getReportTitle(dataRows, opts);
     const companyName = 'Citrusdal';
-    const exportedBy = (window as any).__CURRENT_USER_NAME__ || 'Unknown';
+    const exportedBy = user
+      ? (`${user.firstName || ''} ${user.lastName || ''}`.trim() || user.name || user.email || 'Unknown')
+      : 'Unknown';
     const exportDate = new Date().toISOString();
 
-    const lines = [
-      [escape('Report Title'), escape(reportTitle)].join(','),
-      [escape('Company'), escape(companyName)].join(','),
-      [escape('Exported By'), escape(exportedBy)].join(','),
-      [escape('Export Date'), escape(exportDate)].join(','),
-      [escape('Logo URL'), escape(logoUrl)].join(','),
-      '', // blank line between metadata and headers
-      headers.join(',')
+    const workbook = new ExcelJS.Workbook();
+
+    // Fetch the logo once and embed it on both sheets
+    const logoResponse = await fetch('/Citrusdal_Light.png');
+    const logoBuffer = await logoResponse.arrayBuffer();
+    const logoId = workbook.addImage({
+      buffer: logoBuffer,
+      extension: 'png',
+    });
+    const LOGO_ROWS = 3; // rows reserved above the content for the logo
+
+    // Sheet 1 — Info
+    const infoSheet = workbook.addWorksheet('Info');
+    for (let i = 0; i < LOGO_ROWS; i++) infoSheet.addRow([]);
+    infoSheet.addImage(logoId, { tl: { col: 0, row: 0 }, ext: { width: 160, height: 50 } });
+    infoSheet.addRows([
+      ['Report Title', reportTitle],
+      ['Company', companyName],
+      ['Exported By', exportedBy],
+      ['Export Date', exportDate],
+      ['Total Rows', dataRows.length],
+    ]);
+    infoSheet.getColumn(1).font = { bold: true };
+    infoSheet.getColumn(1).width = 16;
+    infoSheet.getColumn(2).width = 40;
+
+    // Sheet 2 — Sensus
+    const sensusSheet = workbook.addWorksheet('Sensus');
+    for (let i = 0; i < LOGO_ROWS; i++) sensusSheet.addRow([]);
+    sensusSheet.addImage(logoId, { tl: { col: 0, row: 0 }, ext: { width: 160, height: 50 } });
+    const headers = [
+      'Producer Code', 'Producer Name', 'Farm Name', 'Comm', 'Cultivar', 'Variety',
+      'Orchard', 'PUC', 'Big Status', 'Released', 'Plant year', 'Onderstam',
+      'TreeWidth', 'RowWidth', 'Tree Count', 'Sum of Hectares', 'Bearing Ha', 'Fruit Grp',
     ];
-    for (const r of rows) {
-      const line = [
-        escape(r.FatherCard),
-        escape(r.CardName),
-        escape(r.FarmName),
-        escape(pickField(r, 'Commodity', 'Comm')),
-        escape(pickField(r, 'Cultivar')),
-        escape(pickField(r, 'Variety', 'FruitCode')),
-        escape(r.Orchard),
-        escape(r.PUC),
-        escape(pickField(r, 'BigStatus', 'Big Status')),
-        escape(r.YearPlnt),
-        escape(pickField(r, 'OnderStam', 'Onder Stam')),
-        escape(r.TreeWidth),
-        escape(r.RowWidth),
-        escape(r.TreeCount),
-        escape(r.Ha),
-        escape(r.HaBearing),
-        escape(r.Released === 1 ? 'Yes' : 'No'),
-        escape(r.FruitGrp ?? ''),
-      ].join(',');
-      lines.push(line);
+    const numberColumns = new Set([13, 14, 15, 16, 17]); // 1-based column index
+
+    const toNumber = (v: any) => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      return Number.isNaN(n) ? null : n;
+    };
+
+    const headerRow = sensusSheet.addRow(headers);
+    const headerRowNumber = headerRow.number;
+    headerRow.eachCell((cell) => {
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E40AF' } };
+    });
+    sensusSheet.views = [{ state: 'frozen', ySplit: headerRowNumber }];
+
+    for (const r of dataRows) {
+      sensusSheet.addRow([
+        r.FatherCard ?? '',
+        r.CardName ?? '',
+        r.FarmName ?? '',
+        pickField(r, 'Commodity', 'Comm'),
+        pickField(r, 'Cultivar'),
+        pickField(r, 'Variety', 'FruitCode'),
+        r.Orchard ?? '',
+        r.PUC ?? '',
+        pickField(r, 'BigStatus', 'Big Status'),
+        r.Released === 1 ? 'Yes' : r.Released === 0 ? 'No' : '—',
+        r.YearPlnt ?? '',
+        pickField(r, 'OnderStam', 'Onder Stam'),
+        toNumber(r.TreeWidth),
+        toNumber(r.RowWidth),
+        toNumber(r.TreeCount),
+        toNumber(r.Ha),
+        toNumber(r.HaBearing),
+        r.FruitGrp ?? '',
+      ]);
     }
 
-    const csv = lines.join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    sensusSheet.eachRow((row, rowNumber) => {
+      if (rowNumber <= headerRowNumber) return;
+      numberColumns.forEach((col) => {
+        row.getCell(col).numFmt = '0.00';
+      });
+    });
+
+    // Auto-fit column widths based on content length
+    sensusSheet.columns.forEach((column, index) => {
+      let maxLength = headers[index]?.length ?? 10;
+      column.eachCell?.({ includeEmpty: true }, (cell) => {
+        const length = cell.value !== null && cell.value !== undefined ? String(cell.value).length : 0;
+        if (length > maxLength) maxLength = length;
+      });
+      column.width = maxLength + 2;
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `sensus_export_${new Date().toISOString().slice(0,10)}.csv`;
+    a.download = `sensus_export_${new Date().toISOString().slice(0, 10)}.xlsx`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -513,12 +567,12 @@ const renderTableContent = () => {
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => {
                     if (!searchTerm) {
-                      exportCsv(sensusData, { all: true });
+                      exportExcel(sensusData, { all: true });
                     } else {
-                      exportCsv(filteredData);
+                      exportExcel(filteredData);
                     }
                   }}>
-                    Export CSV
+                    Export Excel
                   </Button>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
