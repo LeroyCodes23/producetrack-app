@@ -5,7 +5,6 @@ import {
   Card,
   CardContent,
   CardHeader,
-  CardTitle,
 } from "@/components/ui/card";
 import {
   Table,
@@ -80,7 +79,7 @@ export default function ProducersTable() {
       const displayName = sensusNameMap[keyName] || sensusNameMap[keyId] || p.name;
       return { ...p, name: displayName, puc_codes, pucCount: puc_codes.length };
     });
-  }, [sensusMap]);
+  }, [sensusMap, sensusNameMap]);
 
   const filteredProducers = useMemo(() => {
     if (!searchTerm) return producersWithSensus;

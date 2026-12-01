@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/auth';
 import { executeQuery } from '@/lib/mssql';
+import { resolveProducerScope } from '@/lib/producer-scope';
 
 interface SensusRow {
   Season: string;
@@ -34,28 +35,9 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const userType = (session.user as any).userType;
-    const clientNumber = (session.user as any).clientNumber;
     const requestedSeason = request.nextUrl.searchParams.get('season');
-
-    if (!userType) {
-      return NextResponse.json({ error: 'No role assigned' }, { status: 403 });
-    }
-
-    // Determine the client filter based on role
-    let clientFilter: string | null = null;
-
-    if (userType === 'Producer') {
-      if (!clientNumber) {
-        return NextResponse.json(
-          { error: 'No client number found' },
-          { status: 403 }
-        );
-      }
-      clientFilter = clientNumber;
-    } else if (userType !== 'Admin' && userType !== 'Employee') {
-      return NextResponse.json({ error: 'No role assigned' }, { status: 403 });
-    }
+    const scope = resolveProducerScope(session.user, request.nextUrl.searchParams.get('producer'));
+    if (scope.error) return NextResponse.json({ error: scope.error }, { status: scope.status });
 
     // Call the TVF with parameterized inputs
     const rows = await executeQuery<SensusRow>(
@@ -65,7 +47,7 @@ export async function GET(request: NextRequest) {
       `,
       {
         season: requestedSeason || null,
-        clientNumber: clientFilter,
+        clientNumber: scope.clientNumber,
       }
     );
 

@@ -73,9 +73,9 @@ export default function PucManagementPage() {
         }
         const json = await response.json();
         setPucData(json.data ?? []);
-      } catch (error: any) {
+      } catch (error) {
         console.error(error);
-        setError(error.message || 'An unexpected error occurred.');
+        setError(error instanceof Error ? error.message : 'An unexpected error occurred.');
       } finally {
         setIsLoading(false);
       }

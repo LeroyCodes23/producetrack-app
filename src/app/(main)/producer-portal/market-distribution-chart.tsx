@@ -13,14 +13,12 @@ function generateColor(i: number, n: number) {
 
 export default function MarketDistributionChart() {
   const [chartData, setChartData] = useState<ApiItem[] | null>(null);
-  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     let mounted = true;
-    setLoading(true);
     fetch('/api/market-distribution')
       .then((r) => r.json())
-      .then((data: any) => {
+      .then((data: unknown) => {
         if (!mounted) return;
         // Use all regions present in API response
         if (Array.isArray(data)) {
@@ -33,8 +31,7 @@ export default function MarketDistributionChart() {
       .catch((err) => {
         console.error('Failed to load market distribution:', err);
         if (mounted) setChartData([]);
-      })
-      .finally(() => mounted && setLoading(false));
+      });
     return () => { mounted = false };
   }, []);
 

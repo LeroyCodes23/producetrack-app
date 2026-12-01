@@ -13,7 +13,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { packhouseBatches, pucs } from "@/lib/data";
 import PackoutChart from "./packout-chart";
 import QualityChart from "./quality-chart";
 

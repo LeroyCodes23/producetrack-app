@@ -31,10 +31,10 @@ async function getConnection(): Promise<sql.ConnectionPool> {
   return pool;
 }
 
-export async function executeStoredProcedure(
+export async function executeStoredProcedure<T = unknown>(
   procedureName: string, 
-  params: Record<string, any> = {}
-): Promise<sql.IProcedureResult<any>> {
+  params: Record<string, unknown> = {}
+): Promise<sql.IProcedureResult<T>> {
   try {
     const pool = await getConnection();
     const request = pool.request();
@@ -44,7 +44,7 @@ export async function executeStoredProcedure(
       request.input(key, value);
     });
     
-    const result = await request.execute(procedureName);
+    const result = await request.execute<T>(procedureName);
     return result;  // Return the full IProcedureResult
   } catch (error) {
     console.error(`Error executing ${procedureName}:`, error);
@@ -52,9 +52,9 @@ export async function executeStoredProcedure(
   }
 }
 
-export async function executeQuery<T = any>(
+export async function executeQuery<T = unknown>(
   query: string,
-  params: Record<string, any> = {}
+  params: Record<string, unknown> = {}
 ): Promise<T[]> {
   try {
     const pool = await getConnection();
@@ -64,8 +64,8 @@ export async function executeQuery<T = any>(
       request.input(key, value);
     });
 
-    const result = await request.query(query);
-    return result.recordset as T[];
+    const result = await request.query<T>(query);
+    return result.recordset;
   } catch (error) {
     console.error('Error executing query:', error);
     throw error;

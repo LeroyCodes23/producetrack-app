@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/auth';
 import { executeQuery } from '@/lib/mssql';
+import { producerBinFilter, resolveProducerScope } from '@/lib/producer-scope';
 
 interface BinDetailFullRow {
   BINNUMBER: string;
@@ -41,29 +42,23 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const userType = (session.user as any).userType;
-    const clientNumber = (session.user as any).clientNumber;
-
-    if (!userType) {
-      return NextResponse.json({ error: 'No role assigned' }, { status: 403 });
-    }
-
-    if (userType === 'Producer' && !clientNumber) {
-      return NextResponse.json({ error: 'No client number found' }, { status: 403 });
-    }
-
-    if (userType !== 'Admin' && userType !== 'Employee' && userType !== 'Producer') {
-      return NextResponse.json({ error: 'No role assigned' }, { status: 403 });
-    }
+    const scope = resolveProducerScope(session.user, request.nextUrl.searchParams.get('producer'));
+    if (scope.error) return NextResponse.json({ error: scope.error }, { status: scope.status });
 
     const { binNumber } = await params;
 
     const queryParams: Record<string, string> = { binNumber };
     const filters = ['BINNUMBER = @binNumber'];
 
-    if (userType === 'Producer') {
-      filters.push('CLIENT = @clientNumber');
-      queryParams.clientNumber = clientNumber;
+    const season = request.nextUrl.searchParams.get('season');
+    if (season) {
+      filters.push('SEASON = @season');
+      queryParams.season = season;
+    }
+
+    if (scope.clientNumber) {
+      filters.push(producerBinFilter);
+      queryParams.clientNumber = scope.clientNumber;
     }
 
     const whereClause = filters.join('\n        AND ');
@@ -73,7 +68,7 @@ export async function GET(
              IN_DATE_TIME, IN_WEIGHT, SALE_NUMBER, RUN_NUMBER, OUT_DATE_TIME,
              OUT_WEIGHT, DEGREENING_ROOM, DEGREEN_START, DEGREEN_DURATION,
              GRADE, TRANS_USER, TRANS_DATE_TIME, PROCESSED
-      FROM dbo.vBinRegisterDetail
+      FROM dbo.vBinRegisterDetail AS bins
       WHERE ${whereClause}
     `, queryParams);
 

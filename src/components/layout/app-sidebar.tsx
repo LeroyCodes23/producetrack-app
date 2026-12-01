@@ -48,13 +48,13 @@ export function AppSidebar() {
             href={userRole === 'producer' ? '/producer-portal' : '/dashboard'}
             className="flex items-center gap-3"
           >
-            <div className="h-9 w-9 overflow-hidden rounded-md bg-white/0">
+            <div className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-white/0">
               <Image
                 src='/Citrusdal_Dark.png'
                 alt="Goede Hoop Citrus"
                 width={36}
                 height={36}
-                style={{ objectFit: 'cover', objectPosition: '50% -15%' }}
+                style={{ width: 36, height: 36, objectFit: 'cover', objectPosition: '50% -15%' }}
                 priority
               />
             </div>

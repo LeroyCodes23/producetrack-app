@@ -49,6 +49,7 @@ interface BinDetailDrawerProps {
   onClose: () => void;
   row: BinDetailDrawerRow | null;
   season: string;
+  producer: string;
   onBinClick: (binNumber: string) => void;
 }
 
@@ -84,6 +85,7 @@ export default function BinDetailDrawer({
   onClose,
   row,
   season,
+  producer,
   onBinClick,
 }: BinDetailDrawerProps) {
   const [bins, setBins] = useState<BinDetailRow[]>([]);
@@ -93,17 +95,6 @@ export default function BinDetailDrawer({
   const [error, setError] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [selectedBinNumber, setSelectedBinNumber] = useState<string | null>(null);
-
-  // reset to page 1 and clear the timeline whenever the selected row changes
-  useEffect(() => {
-    setPage(1);
-    setSelectedBinNumber(null);
-  }, [row?.Orchard, row?.PACKHOUSE, row?.Cultivar, row?.Variety]);
-
-  // clear the timeline whenever the drawer closes
-  useEffect(() => {
-    if (!open) setSelectedBinNumber(null);
-  }, [open]);
 
   useEffect(() => {
     if (!open || !row) return;
@@ -120,6 +111,7 @@ export default function BinDetailDrawer({
           cultivar: row.Cultivar,
           variety: row.Variety,
           season,
+          producer,
           page: String(page),
           pageSize: String(PAGE_SIZE),
         });
@@ -145,7 +137,7 @@ export default function BinDetailDrawer({
     fetchDetail();
 
     return () => controller.abort();
-  }, [open, row, season, page, retryKey]);
+  }, [open, row, season, producer, page, retryKey]);
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
@@ -171,6 +163,8 @@ export default function BinDetailDrawer({
           {selectedBinNumber ? (
             <BinJourneyTimeline
               binNumber={selectedBinNumber}
+              producer={producer}
+              season={season}
               onBack={() => setSelectedBinNumber(null)}
             />
           ) : loading ? (

@@ -1,14 +1,14 @@
 
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useSession } from "next-auth/react";
 import type { JourneyBin, PalletJourney } from "@/lib/types";
 import {
   Card,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -26,47 +26,64 @@ import {
   LayoutDashboard,
   Box,
   Package,
-  MessageSquare,
+  BarChart3,
+  Boxes,
   Search,
 } from "lucide-react";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import MarketDistributionChart from "./market-distribution-chart";
-import QualityFeedbackChart from "./quality-feedback-chart";
 import VarietyPerformanceChart from "./variety-performance-chart";
 import BinDetailDrawer from "./bin-detail-drawer";
-import { Progress } from "@/components/ui/progress";
-import { cn } from "@/lib/utils";
 
 interface ProducerPortalClientProps {
   journeyBins: JourneyBin[];
+  binError: string | null;
   palletJourney: PalletJourney[];
+  palletError: string | null;
   season?: string;
+  selectedProducer?: string;
 }
 
 interface SensusOrchardRow {
   Orchard?: string;
+  PUC?: string;
   Released?: number;
 }
 
-export default function ProducerPortalClient({ journeyBins, palletJourney, season }: ProducerPortalClientProps) {
+export default function ProducerPortalClient({ journeyBins, binError, palletJourney, palletError, season, selectedProducer }: ProducerPortalClientProps) {
+  const { data: session, status } = useSession();
+  const role = session?.user?.userType;
+  const canChooseProducer = role === 'Admin' || role === 'Employee';
   const [sensusData, setSensusData] = useState<SensusOrchardRow[]>([]);
   const [sensusLoading, setSensusLoading] = useState(true);
+  const [sensusError, setSensusError] = useState<string | null>(null);
+  const [sensusContext, setSensusContext] = useState<string | null>(null);
+  const [sensusRetry, setSensusRetry] = useState(0);
 
   useEffect(() => {
+    if (!selectedProducer || !season) return;
     let cancelled = false;
+    const context = JSON.stringify([season, selectedProducer]);
     const loadSensus = async () => {
       setSensusLoading(true);
+      setSensusError(null);
       try {
-        const url = `/api/sensus-data${season ? `?season=${encodeURIComponent(season)}` : ''}`;
+        const url = `/api/sensus-data?${new URLSearchParams({ season, producer: selectedProducer })}`;
         const response = await fetch(url, { cache: 'no-store' });
-        if (!response.ok) return;
+        if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
 
         const json = await response.json();
-        if (!cancelled) setSensusData(Array.isArray(json.data) ? json.data : []);
+        if (!Array.isArray(json.data)) throw new Error('Unexpected Sensus response');
+        if (!cancelled) {
+          setSensusData(json.data);
+          setSensusContext(context);
+        }
       } catch (error) {
         console.error('Failed to fetch sensus data:', error);
+        if (!cancelled) {
+          setSensusError('Unable to load orchard summaries.');
+          setSensusContext(context);
+        }
       } finally {
         if (!cancelled) setSensusLoading(false);
       }
@@ -76,80 +93,55 @@ export default function ProducerPortalClient({ journeyBins, palletJourney, seaso
     return () => {
       cancelled = true;
     };
-  }, [season]);
+  }, [selectedProducer, season, sensusRetry]);
 
   const orchardStats = useMemo(() => {
     if (!sensusData || sensusData.length === 0) {
-      return { totalOrchards: 0, releasedOrchards: 0 };
+      return { totalOrchards: 0, releasedOrchards: 0, missingIdentity: false };
     }
 
     const allOrchards = new Set<string>();
     const releasedOrchards = new Set<string>();
+    let missingIdentity = false;
 
     for (const row of sensusData) {
-      const orchard = row.Orchard;
-      if (orchard && orchard !== '') {
-        allOrchards.add(orchard);
-        if (row.Released === 1) {
-          releasedOrchards.add(orchard);
-        }
+      const orchard = row.Orchard?.trim();
+      const puc = row.PUC?.trim();
+      if (!orchard || !puc) {
+        missingIdentity = true;
+        continue;
+      }
+      const key = JSON.stringify([puc, orchard]);
+      allOrchards.add(key);
+      if (row.Released === 1) {
+        releasedOrchards.add(key);
       }
     }
 
     return {
       totalOrchards: allOrchards.size,
       releasedOrchards: releasedOrchards.size,
+      missingIdentity,
     };
   }, [sensusData]);
 
-  const stats = [
-    { title: "Total PUC", value: "18" },
-    { title: "Bins Harvested (To Date)", value: "1,204" },
-    { title: "Pallets Packed (To Date)", value: "150" },
-    { title: "Active Shipments", value: "12" },
-    { title: "Orders Delivered (Last 7d)", value: "28" },
-    { title: "Total Cartons (To Date)", value: "2,350" },
-    { 
-      title: "Total Cartons SOLD (%)", 
-      value: "68%",
-      breakdown: [
-        { variety: "NAV", percentage: 68 },
-        { variety: "AGN", percentage: 71 },
-        { variety: "MKN", percentage: 62 },
-      ]
-    },
-    { 
-      title: "Total Cartons Finalized (%)", 
-      value: "74%",
-      breakdown: [
-        { variety: "NAV", percentage: 74 },
-        { variety: "AGN", percentage: 67 },
-        { variety: "MKN", percentage: 52 },
-      ]
-    },
-    {
-      title: "Orchards",
-      split: [
-        { label: "Total Orchards", value: sensusLoading ? "—" : String(orchardStats.totalOrchards) },
-        { label: "Orchards Released", value: sensusLoading ? "—" : String(orchardStats.releasedOrchards) },
-      ],
-    },
-  ];
-
-  // refs + state for auto-scroll behavior
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const tileRef = useRef<HTMLDivElement | null>(null);
-  const intervalRef = useRef<number | null>(null);
-  const [isPaused, setIsPaused] = useState(false);
-  const [tileWidth, setTileWidth] = useState<number>(220); // default tile width
   const [binSearchTerm, setBinSearchTerm] = useState("");
   const [seasons, setSeasons] = useState<string[]>([]);
-  const [selectedRow, setSelectedRow] = useState<JourneyBin | null>(null);
-  const GAP = 16; // gap in px (matches gap-4)
+  const [seasonsLoading, setSeasonsLoading] = useState(true);
+  const [seasonsError, setSeasonsError] = useState<string | null>(null);
+  const [seasonsRetry, setSeasonsRetry] = useState(0);
+  const [producers, setProducers] = useState<{ value: string; label: string }[]>([]);
+  const [producersLoading, setProducersLoading] = useState(true);
+  const [producersError, setProducersError] = useState<string | null>(null);
+  const [producersRetry, setProducersRetry] = useState(0);
+  const [selection, setSelection] = useState<{ row: JourneyBin; season: string; producer: string } | null>(null);
+  const [isPending, startTransition] = useTransition();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const selectedSeason = season ?? seasons[0];
+  const selectedSeason = season ?? "";
+  const selectedRow = selection?.season === selectedSeason && selection.producer === selectedProducer ? selection.row : null;
+  const context = JSON.stringify([season, selectedProducer]);
 
   const normalizedBinSearchTerm = binSearchTerm.trim().toLowerCase();
   const filteredJourneyBins = journeyBins.filter((bin) =>
@@ -159,271 +151,242 @@ export default function ProducerPortalClient({ journeyBins, palletJourney, seaso
   );
 
   useEffect(() => {
+    let cancelled = false;
     const loadSeasons = async () => {
+      setSeasonsLoading(true);
+      setSeasonsError(null);
       try {
         const response = await fetch('/api/seasons', { cache: 'no-store' });
-        if (!response.ok) return;
+        if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
 
         const json = await response.json();
-        setSeasons(Array.isArray(json.data) ? json.data : []);
+        if (!Array.isArray(json.data) || !json.data.every((value: unknown) => typeof value === 'string')) {
+          throw new Error('Unexpected seasons response');
+        }
+        if (cancelled) return;
+        setSeasons(json.data);
       } catch (error) {
         console.error('Failed to fetch seasons:', error);
+        if (!cancelled) setSeasonsError('Unable to load seasons.');
+      } finally {
+        if (!cancelled) setSeasonsLoading(false);
       }
     };
 
     loadSeasons();
-  }, []);
+    return () => { cancelled = true; };
+  }, [seasonsRetry]);
+
+  useEffect(() => {
+    if (!canChooseProducer) return;
+    let cancelled = false;
+    const loadProducers = async () => {
+      setProducersLoading(true);
+      setProducersError(null);
+      try {
+        const response = await fetch('/api/producer-options', { cache: 'no-store' });
+        if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
+        const json: unknown = await response.json();
+        if (typeof json !== 'object' || json === null || !('data' in json) || !Array.isArray(json.data)
+          || !json.data.every((item: unknown) => typeof item === 'object' && item !== null
+            && 'value' in item && typeof item.value === 'string' && item.value.length > 0
+            && 'label' in item && typeof item.label === 'string')) {
+          throw new Error('Unexpected producer options response');
+        }
+        if (!cancelled) setProducers(json.data);
+      } catch (error) {
+        console.error('Failed to fetch producers:', error);
+        if (!cancelled) setProducersError('Unable to load producers.');
+      } finally {
+        if (!cancelled) setProducersLoading(false);
+      }
+    };
+    void loadProducers();
+    return () => { cancelled = true; };
+  }, [canChooseProducer, producersRetry]);
+
+  useEffect(() => {
+    if (status !== 'authenticated' || seasonsLoading || (canChooseProducer && producersLoading)) return;
+    const params = new URLSearchParams(searchParams.toString());
+    let changed = false;
+    if (!season && !seasonsError && seasons.length > 0) {
+      params.set('season', seasons[0]);
+      changed = true;
+    }
+    if (canChooseProducer && !selectedProducer && !producersError && producers.length > 0) {
+      params.set('producer', producers[0].value);
+      changed = true;
+    }
+    if (changed) startTransition(() => router.replace(`${pathname}?${params.toString()}`));
+  }, [status, seasonsLoading, seasonsError, canChooseProducer, producersLoading, producersError,
+      searchParams, season, seasons, selectedProducer, producers, router, pathname]);
 
   const handleSeasonChange = (value: string) => {
     const params = new URLSearchParams(searchParams.toString());
     params.set('season', value);
-    router.push(`${pathname}?${params.toString()}`);
+    setSelection(null);
+    startTransition(() => router.push(`${pathname}?${params.toString()}`));
   };
 
-  // measure tile width (first tile) and update on resize
-  useEffect(() => {
-    const update = () => {
-      const scroller = scrollerRef.current;
-      if (!scroller) return;
-      const first = scroller.querySelector<HTMLElement>('[data-tile="true"]');
-      if (first) {
-        const w = Math.round(first.getBoundingClientRect().width);
-        if (w && w !== tileWidth) setTileWidth(w);
-      }
-    };
-
-    update();
-
-    const ro = (typeof ResizeObserver !== 'undefined') ? new ResizeObserver(update) : null;
-    if (ro && scrollerRef.current) ro.observe(scrollerRef.current);
-
-    window.addEventListener('resize', update);
-    return () => {
-      window.removeEventListener('resize', update);
-      if (ro && scrollerRef.current) ro.unobserve(scrollerRef.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // auto-scroll every 5s, scrolls by one tileWidth + gap; wraps to start
-  useEffect(() => {
-    // clear any existing interval
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
-
-    const start = () => {
-      if (!scrollerRef.current) return;
-      intervalRef.current = window.setInterval(() => {
-        if (isPaused || !scrollerRef.current) return;
-        const el = scrollerRef.current;
-        const maxScroll = el.scrollWidth - el.clientWidth;
-        const step = tileWidth + GAP;
-        const next = el.scrollLeft + step;
-
-        if (next >= maxScroll - 4) {
-          el.scrollTo({ left: 0, behavior: "smooth" });
-        } else {
-          el.scrollBy({ left: step, behavior: "smooth" });
-        }
-      }, 5000);
-    };
-
-    start();
-
-    return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
-    };
-  }, [isPaused, tileWidth]);
-
-  // pause on hover/focus
-  useEffect(() => {
-    const scroller = scrollerRef.current;
-    if (!scroller) return;
-    const onEnter = () => setIsPaused(true);
-    const onLeave = () => setIsPaused(false);
-    const onFocusIn = () => setIsPaused(true);
-    const onFocusOut = () => setIsPaused(false);
-
-    scroller.addEventListener("mouseenter", onEnter);
-    scroller.addEventListener("mouseleave", onLeave);
-    scroller.addEventListener("focusin", onFocusIn);
-    scroller.addEventListener("focusout", onFocusOut);
-
-    return () => {
-      scroller.removeEventListener("mouseenter", onEnter);
-      scroller.removeEventListener("mouseleave", onLeave);
-      scroller.removeEventListener("focusin", onFocusIn);
-      scroller.removeEventListener("focusout", onFocusOut);
-    };
-  }, []);
-
-  // manual scroll
-  const scrollByAmount = (amt: number) => {
-    if (!scrollerRef.current) return;
-    scrollerRef.current.scrollBy({ left: amt, behavior: "smooth" });
+  const handleProducerChange = (value: string) => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('producer', value);
+    setSelection(null);
+    startTransition(() => router.push(`${pathname}?${params.toString()}`));
   };
+
+  const contextLoading = isPending || status === 'loading'
+    || (!season && (seasonsLoading || (!seasonsError && seasons.length > 0)))
+    || (canChooseProducer && !selectedProducer && (producersLoading || (!producersError && producers.length > 0)));
 
   return (
     <Tabs defaultValue="dashboard" className="w-full space-y-4">
-      <TabsList className="grid w-full grid-cols-3 bg-secondary/50">
-        <TabsTrigger value="dashboard">
-          <LayoutDashboard className="mr-2 h-4 w-4" />
-          Dashboard
-        </TabsTrigger>
-        <TabsTrigger value="bin-journey">
-          <Box className="mr-2 h-4 w-4" />
-          Bin Journey
-        </TabsTrigger>
-        <TabsTrigger value="pallet-journey">
-          <Package className="mr-2 h-4 w-4" />
-          Pallet Journey
-        </TabsTrigger>
-      </TabsList>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="space-y-1">
+          <label htmlFor="portal-season" className="text-sm font-medium">Season</label>
+          <Select value={selectedSeason} onValueChange={handleSeasonChange} disabled={seasonsLoading || isPending || seasons.length === 0}>
+            <SelectTrigger id="portal-season" className="w-[180px] bg-background">
+              <SelectValue placeholder={seasonsLoading ? "Loading seasons..." : "Select season"} />
+            </SelectTrigger>
+            <SelectContent>
+              {season && !seasons.includes(season) && <SelectItem value={season}>{season}</SelectItem>}
+              {seasons.map((availableSeason) => (
+                <SelectItem key={availableSeason} value={availableSeason}>{availableSeason}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {canChooseProducer && (
+          <div className="space-y-1">
+            <label htmlFor="portal-producer" className="text-sm font-medium">Producer</label>
+            <Select value={selectedProducer ?? ""} onValueChange={handleProducerChange} disabled={producersLoading || isPending || producers.length === 0}>
+              <SelectTrigger id="portal-producer" className="w-[240px] bg-background">
+                <SelectValue placeholder={producersLoading ? "Loading producers..." : "Select producer"} />
+              </SelectTrigger>
+              <SelectContent>
+                {selectedProducer && !producers.some((producer) => producer.value === selectedProducer) && (
+                  <SelectItem value={selectedProducer}>{selectedProducer}</SelectItem>
+                )}
+                {producers.map((producer) => (
+                  <SelectItem key={producer.value} value={producer.value}>{producer.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {seasonsError && (
+          <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+            {seasonsError}
+            <Button variant="outline" size="sm" onClick={() => setSeasonsRetry((value) => value + 1)}>Retry</Button>
+          </div>
+        )}
+        {!seasonsLoading && !seasonsError && seasons.length === 0 && (
+          <p className="text-sm text-muted-foreground">No seasons available.</p>
+        )}
+        {canChooseProducer && producersError && (
+          <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+            {producersError}
+            <Button variant="outline" size="sm" onClick={() => setProducersRetry((value) => value + 1)}>Retry</Button>
+          </div>
+        )}
+        {canChooseProducer && !producersLoading && !producersError && producers.length === 0 && (
+          <p className="text-sm text-muted-foreground">No producers available.</p>
+        )}
+        {contextLoading && (
+          <p role="status" className="text-sm text-muted-foreground">Loading reporting data...</p>
+        )}
+      </div>
+      <div className="overflow-x-auto">
+        <TabsList className="grid w-full min-w-[600px] grid-cols-5 bg-secondary/50">
+          <TabsTrigger value="dashboard">
+            <LayoutDashboard className="mr-2 h-4 w-4" />
+            Dashboard
+          </TabsTrigger>
+          <TabsTrigger value="bin-journey">
+            <Box className="mr-2 h-4 w-4" />
+            Bin Journey
+          </TabsTrigger>
+          <TabsTrigger value="pallet-journey">
+            <Package className="mr-2 h-4 w-4" />
+            Pallet Journey
+          </TabsTrigger>
+          <TabsTrigger value="packout">
+            <BarChart3 className="mr-2 h-4 w-4" />
+            Packout
+          </TabsTrigger>
+          <TabsTrigger value="cartons">
+            <Boxes className="mr-2 h-4 w-4" />
+            Cartons
+          </TabsTrigger>
+        </TabsList>
+      </div>
 
       <TabsContent value="dashboard">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-          {/* Welcome Card */}
-          <Card className="lg:col-span-2 h-full flex flex-col">
-            <CardHeader>
-              <CardTitle className="text-2xl font-semibold">Welcome, Producer!</CardTitle>
-            </CardHeader>
-
-            <CardContent className="flex-1">
-              {/* HORIZONTAL FLOATING TILES */}
-              <div className="relative mb-4">
-                {/* left / right nav (optional) */}
-                <div className="absolute -left-2 top-1/2 transform -translate-y-1/2 z-20 hidden sm:flex">
-                  <button
-                    aria-label="Scroll left"
-                    onClick={() => scrollByAmount(-(tileWidth + GAP))}
-                    className="p-1 rounded-full bg-white/90 shadow hover:bg-white"
-                  >
-                    ‹
-                  </button>
-                </div>
-                <div className="absolute -right-2 top-1/2 transform -translate-y-1/2 z-20 hidden sm:flex">
-                  <button
-                    aria-label="Scroll right"
-                    onClick={() => scrollByAmount(tileWidth + GAP)}
-                    className="p-1 rounded-full bg-white/90 shadow hover:bg-white"
-                  >
-                    ›
-                  </button>
-                </div>
-
-                {/* SCROLLER: flex row, no-wrap so tiles stay on single line */}
-                <div
-                  ref={scrollerRef}
-                  tabIndex={0}
-                  role="region"
-                  aria-label="Key metrics"
-                  className={`
-                    w-full
-                    overflow-x-auto no-scrollbar
-                    scroll-smooth
-                    flex flex-row flex-nowrap items-stretch gap-4 px-2 py-1
-                  `}
-                >
-                  {stats.map((stat, idx) => {
-                    return (
-                      <div
-                        key={stat.title}
-                        data-tile="true"
-                        ref={idx === 0 ? tileRef : null}
-                        className="flex-shrink-0 w-[220px] sm:w-[240px]"
-                      >
-                        <Card className="h-full flex flex-col">
-                          {!stat.split && (
-                            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2 px-3">
-                              <CardTitle className="text-sm font-medium truncate">
-                                {stat.title}
-                              </CardTitle>
-                            </CardHeader>
-                          )}
-                          <CardContent className="px-3 pb-3 flex-1 flex flex-col justify-end">
-                            {stat.split ? (
-                              <div className="flex items-stretch h-full">
-                                {stat.split.map((item, i) => (
-                                  <div
-                                    key={item.label}
-                                    className={cn(
-                                      "flex-1 flex flex-col justify-center px-2",
-                                      i > 0 && "border-l border-gray-200"
-                                    )}
-                                  >
-                                    <span className="text-[11px] text-muted-foreground truncate">{item.label}</span>
-                                    <span className="text-xl font-bold">{item.value}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            ) : stat.breakdown ? (
-                               <div className="space-y-0.5 text-xs">
-                                  {stat.breakdown.map((item) => (
-                                    <div key={item.variety} className="flex justify-between font-mono">
-                                      <span className="font-semibold text-muted-foreground">{item.variety}</span>
-                                      <span>{item.percentage}%</span>
-                                    </div>
-                                  ))}
-                                </div>
-                            ) : (
-                              <div className="text-2xl font-bold">{stat.value}</div>
-                            )}
-                            <p className="text-xs text-muted-foreground mt-1">Real-time data</p>
-                          </CardContent>
-                        </Card>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-
-              {/* Variety chart remains fixed below */}
-              <div className="mt-4">
-                <Card className="min-h-0 overflow-hidden">
-                  <CardHeader>
-                    <CardTitle className="text-base">Production Summary</CardTitle>
-                    <CardDescription>Total Bins and Cartons per Variety</CardDescription>
-                  </CardHeader>
-                  <CardContent className="p-0 max-h-72 overflow-auto">
-                    <div className="h-72 w-full">
-                      <VarietyPerformanceChart data={journeyBins} />
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Right analytics card unchanged */}
-          <Card className="h-full flex flex-col">
-            <CardHeader>
-              <CardTitle>Analytics</CardTitle>
-              <CardDescription>A quick overview of your performance.</CardDescription>
-            </CardHeader>
-            <CardContent className="flex-1 flex flex-col items-center gap-12 pt-4">
-              <div className="flex flex-col items-center w-full">
-                <h3 className="text-sm font-medium mb-3 text-center">Market Distribution</h3>
-                <div className="w-full max-w-[320px] h-[200px]">
-                  <MarketDistributionChart />
-                </div>
-              </div>
-              <div className="flex flex-col items-center w-full">
-                <h3 className="text-sm font-medium mb-3 text-center">Quality Feedback</h3>
-                <div className="w-full max-w-[320px] h-[200px]">
-                  <QualityFeedbackChart />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        {contextLoading ? (
+          <p className="text-sm text-muted-foreground" role="status">Loading reporting data...</p>
+        ) : !season || !selectedProducer ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            {!selectedProducer && role === 'Producer' ? "Your account has no client number. Contact support." : "Select an available season and producer to view reporting data."}
+          </p>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <Card>
+                <CardHeader><CardTitle className="text-sm font-medium">Bins Received</CardTitle></CardHeader>
+                <CardContent>
+                  {binError ? <p role="alert" className="text-sm text-destructive">{binError}</p> : (
+                    <p className="text-2xl font-bold">{journeyBins.reduce((total, bin) => total + bin.Bins, 0).toLocaleString()}</p>
+                  )}
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader><CardTitle className="text-sm font-medium">Total Orchards</CardTitle></CardHeader>
+                <CardContent>
+                  {sensusLoading || sensusContext !== context ? <p role="status" className="text-sm text-muted-foreground">Loading...</p> : sensusError ? <p role="alert" className="text-sm text-destructive">{sensusError}</p> : orchardStats.missingIdentity ? (
+                    <p className="text-sm text-muted-foreground">Unavailable: some records lack a PUC or orchard.</p>
+                  ) : (
+                    <p className="text-2xl font-bold">{orchardStats.totalOrchards.toLocaleString()}</p>
+                  )}
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader><CardTitle className="text-sm font-medium">Orchards Released</CardTitle></CardHeader>
+                <CardContent>
+                  {sensusLoading || sensusContext !== context ? <p role="status" className="text-sm text-muted-foreground">Loading...</p> : sensusError ? <p role="alert" className="text-sm text-destructive">{sensusError}</p> : orchardStats.missingIdentity ? (
+                    <p className="text-sm text-muted-foreground">Unavailable: some records lack a PUC or orchard.</p>
+                  ) : (
+                    <p className="text-2xl font-bold">{orchardStats.releasedOrchards.toLocaleString()}</p>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+            {sensusError && !sensusLoading && sensusContext === context && (
+              <Button variant="outline" size="sm" onClick={() => setSensusRetry((value) => value + 1)}>
+                Retry orchard summaries
+              </Button>
+            )}
+            <Card>
+              <CardHeader>
+                <CardTitle>Production Summary</CardTitle>
+                <CardDescription>Bins received by variety for the selected season (first seven varieties).</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {binError ? (
+                  <div className="space-y-2">
+                    <p role="alert" className="text-sm text-destructive">{binError}</p>
+                    <Button variant="outline" size="sm" onClick={() => router.refresh()}>Retry</Button>
+                  </div>
+                ) : journeyBins.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-muted-foreground">No bin data available for this season.</p>
+                ) : (
+                  <div className="h-72 w-full"><VarietyPerformanceChart data={journeyBins} /></div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )}
       </TabsContent>
 
-      {/* bin-journey tab unchanged */}
       <TabsContent value="bin-journey">
         <Card>
           <CardHeader>
@@ -445,37 +408,19 @@ export default function ProducerPortalClient({ journeyBins, palletJourney, seaso
                   />
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Select value={selectedSeason} onValueChange={handleSeasonChange}>
-                  <SelectTrigger className="w-[140px]">
-                    <SelectValue placeholder="Select season" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {seasons.map((availableSeason) => (
-                      <SelectItem key={availableSeason} value={availableSeason}>
-                        {availableSeason}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <Dialog>
-                  <DialogTrigger asChild>
-                    <Button variant="outline">
-                      <MessageSquare className="mr-2 h-4 w-4" />
-                      Notify Producer
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent>
-                    <DialogHeader>
-                      <DialogTitle>Notify Producer</DialogTitle>
-                    </DialogHeader>
-                    <p>This is where the notification form will go.</p>
-                  </DialogContent>
-                </Dialog>
-              </div>
             </div>
           </CardHeader>
           <CardContent>
+            {contextLoading ? (
+              <p role="status" className="py-8 text-center text-sm text-muted-foreground">Loading bin data...</p>
+            ) : !season || !selectedProducer ? (
+              <p className="py-8 text-center text-sm text-muted-foreground">Select an available season and producer to view bin data.</p>
+            ) : binError ? (
+              <div className="space-y-2 py-8 text-center">
+                <p role="alert" className="text-sm text-destructive">{binError}</p>
+                <Button variant="outline" size="sm" onClick={() => router.refresh()}>Retry</Button>
+              </div>
+            ) : (
             <div className="overflow-y-auto h-96">
               <Table className="table-fixed w-full">
                 <TableHeader>
@@ -493,7 +438,7 @@ export default function ProducerPortalClient({ journeyBins, palletJourney, seaso
                     filteredJourneyBins.map((bin, index) => (
                       <TableRow
                         key={index}
-                        onClick={() => setSelectedRow(bin)}
+                        onClick={() => setSelection({ row: bin, season: selectedSeason, producer: selectedProducer })}
                         className="cursor-pointer hover:bg-secondary/50"
                       >
                         <TableCell>{bin.Orchard}</TableCell>
@@ -517,16 +462,11 @@ export default function ProducerPortalClient({ journeyBins, palletJourney, seaso
                 </TableBody>
               </Table>
             </div>
+            )}
           </CardContent>
-          <CardFooter className="justify-center border-t pt-4">
-            <p className="text-sm text-muted-foreground">
-              This is where the bin journey animation will be displayed.
-            </p>
-          </CardFooter>
         </Card>
       </TabsContent>
 
-      {/* pallet-journey tab unchanged */}
       <TabsContent value="pallet-journey">
         <Card>
           <CardHeader>
@@ -534,23 +474,9 @@ export default function ProducerPortalClient({ journeyBins, palletJourney, seaso
               <div>
                 <CardTitle>Pallet Journey</CardTitle>
                 <CardDescription>
-                  Track individual pallets from the packhouse to the destination. Click a row to see its journey.
+                  Up to 10 payment-linked pallets with verified producer and orchard mappings, ordered by pallet ID. This is not a complete pallet journey.
                 </CardDescription>
               </div>
-              <Dialog>
-                <DialogTrigger asChild>
-                  <Button variant="outline">
-                    <MessageSquare className="mr-2 h-4 w-4" />
-                    Notify Producer
-                  </Button>
-                </DialogTrigger>
-                <DialogContent>
-                  <DialogHeader>
-                    <DialogTitle>Notify Producer</DialogTitle>
-                  </DialogHeader>
-                  <p>This is where the notification form will go.</p>
-                </DialogContent>
-              </Dialog>
             </div>
           </CardHeader>
           <CardContent>
@@ -566,14 +492,27 @@ export default function ProducerPortalClient({ journeyBins, palletJourney, seaso
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {Array.isArray(palletJourney) && palletJourney.length > 0 ? (
+                  {contextLoading || !season || !selectedProducer ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="h-24 text-center text-muted-foreground" role="status">
+                        {contextLoading ? "Loading reporting data..." : "Select an available season and producer."}
+                      </TableCell>
+                    </TableRow>
+                  ) : palletError ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="h-24 text-center">
+                        <p role="alert" className="text-sm text-destructive">{palletError}</p>
+                        <Button variant="outline" size="sm" onClick={() => router.refresh()}>Retry</Button>
+                      </TableCell>
+                    </TableRow>
+                  ) : palletJourney.length > 0 ? (
                     palletJourney.slice(0, 10).map((pallet, index) => (
                       <TableRow key={index}>
                         <TableCell>{pallet.Pallet_ID}</TableCell>
-                        <TableCell>{pallet.PUC}</TableCell>
-                        <TableCell>{pallet.Grade}</TableCell>
-                        <TableCell>{pallet.TargetMarket}</TableCell>
-                        <TableCell>{pallet['Run No']}</TableCell>
+                        <TableCell>{pallet.PUC ?? '—'}</TableCell>
+                        <TableCell>{pallet.Grade ?? '—'}</TableCell>
+                        <TableCell>{pallet.TargetMarket ?? '—'}</TableCell>
+                        <TableCell>{pallet['Run No'] ?? '—'}</TableCell>
                       </TableRow>
                     ))
                   ) : (
@@ -582,7 +521,7 @@ export default function ProducerPortalClient({ journeyBins, palletJourney, seaso
                         colSpan={5}
                         className="h-24 text-center text-muted-foreground"
                       >
-                        No pallet data available.
+                        No mapped payment-linked pallets found for this producer and season.
                       </TableCell>
                     </TableRow>
                   )}
@@ -590,25 +529,35 @@ export default function ProducerPortalClient({ journeyBins, palletJourney, seaso
               </Table>
             </div>
           </CardContent>
-          <CardFooter className="justify-center border-t pt-4">
-            <p className="text-sm text-muted-foreground">
-              This is where the pallet journey animation will be displayed.
-            </p>
-          </CardFooter>
         </Card>
       </TabsContent>
 
-      {/* hide scrollbar CSS (optional) */}
-      <style jsx>{`
-        .no-scrollbar::-webkit-scrollbar { display: none; }
-        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-      `}</style>
+      <TabsContent value="packout">
+        <Card>
+          <CardHeader>
+            <CardTitle>Packout</CardTitle>
+            <CardDescription>Packout summaries will be available here in a future update.</CardDescription>
+          </CardHeader>
+          <CardContent><p className="text-sm text-muted-foreground">Packout reporting is not yet available.</p></CardContent>
+        </Card>
+      </TabsContent>
+      <TabsContent value="cartons">
+        <Card>
+          <CardHeader>
+            <CardTitle>Cartons</CardTitle>
+            <CardDescription>Standard and packed carton summaries will be available here in a future update.</CardDescription>
+          </CardHeader>
+          <CardContent><p className="text-sm text-muted-foreground">Carton reporting is not yet available.</p></CardContent>
+        </Card>
+      </TabsContent>
 
       <BinDetailDrawer
+        key={JSON.stringify([season, selectedProducer, selectedRow?.Orchard, selectedRow?.PACKHOUSE, selectedRow?.Cultivar, selectedRow?.Variety])}
         open={selectedRow !== null}
-        onClose={() => setSelectedRow(null)}
+        onClose={() => setSelection(null)}
         row={selectedRow}
         season={selectedSeason ?? ''}
+        producer={selectedProducer ?? ''}
         onBinClick={(binNumber) => {
           // Step 6 will implement the timeline transition
           console.log('Bin clicked:', binNumber);

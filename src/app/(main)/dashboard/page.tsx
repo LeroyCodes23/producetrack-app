@@ -42,10 +42,7 @@ export default function DashboardPage() {
       label: "Quantity (Tons)",
       color: "hsl(var(--chart-2))",
     },
-    xAxis: {
-      dataKey: "date",
-    },
-  } as ChartConfig;
+  } satisfies ChartConfig;
 
   return (
     <div className="space-y-4">
@@ -138,7 +135,7 @@ export default function DashboardPage() {
             <CardContent className="pl-2">
               {/* Chart wrapper: fixed height + shrinkable */}
               <div className="w-full min-w-0 h-64">
-                <ReusableLineChart data={lineChartData} config={chartConfig} />
+                <ReusableLineChart data={lineChartData} config={chartConfig} xAxisKey="date" />
               </div>
             </CardContent>
           </Card>

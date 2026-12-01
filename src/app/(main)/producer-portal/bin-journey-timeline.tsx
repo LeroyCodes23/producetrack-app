@@ -46,6 +46,8 @@ interface BinDetailFull {
 
 interface BinJourneyTimelineProps {
   binNumber: string;
+  producer: string;
+  season: string;
   onBack: () => void;
 }
 
@@ -82,7 +84,7 @@ function formatWeight(value: number | null): string {
   return `${value} kg`;
 }
 
-export default function BinJourneyTimeline({ binNumber, onBack }: BinJourneyTimelineProps) {
+export default function BinJourneyTimeline({ binNumber, producer, season, onBack }: BinJourneyTimelineProps) {
   const [bin, setBin] = useState<BinDetailFull | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,7 +99,7 @@ export default function BinJourneyTimeline({ binNumber, onBack }: BinJourneyTime
       setError(null);
       setNotFound(false);
       try {
-        const response = await fetch(`/api/bin-register/${encodeURIComponent(binNumber)}`, {
+        const response = await fetch(`/api/bin-register/${encodeURIComponent(binNumber)}?${new URLSearchParams({ producer, season })}`, {
           signal: controller.signal,
           cache: 'no-store',
         });
@@ -123,7 +125,7 @@ export default function BinJourneyTimeline({ binNumber, onBack }: BinJourneyTime
     fetchBin();
 
     return () => controller.abort();
-  }, [binNumber, retryKey]);
+  }, [binNumber, producer, season, retryKey]);
 
   const stages = bin
     ? [

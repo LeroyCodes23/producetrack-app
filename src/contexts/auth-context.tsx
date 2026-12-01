@@ -6,7 +6,7 @@ import { useSession, signOut as nextAuthSignOut } from 'next-auth/react';
 export type UserRole = 'admin' | 'employee' | 'producer';
 
 export interface AuthUser {
-  id: number;
+  id?: string;
   email: string;
   name: string;
   firstName?: string;
@@ -31,14 +31,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const user: AuthUser | null = session?.user
     ? {
-        id: (session.user as any).id,
+        id: session.user.id,
         email: session.user.email || '',
         name: session.user.name || '',
-        firstName: (session.user as any).firstName,
-        lastName: (session.user as any).lastName,
-        username: (session.user as any).username,
-        userType: (session.user as any).userType || 'Producer',
-        clientNumber: (session.user as any).clientNumber || null,
+        firstName: session.user.firstName,
+        lastName: session.user.lastName,
+        username: session.user.username,
+        userType: session.user.userType || 'Producer',
+        clientNumber: session.user.clientNumber || null,
       }
     : null;
 

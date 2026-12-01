@@ -1,11 +1,11 @@
 // src/auth.config.ts
 import type { NextAuthConfig } from 'next-auth';
+import type { JWT } from 'next-auth/jwt';
 import MicrosoftEntraID from 'next-auth/providers/microsoft-entra-id';
 
 // ---- Azure AD group IDs (from Azure) ----
 const ADMIN_GROUP_ID = process.env.AUTH_ADMIN_GROUP_ID;
 const EMPLOYEE_GROUP_ID = process.env.AUTH_EMPLOYEE_GROUP_ID;
-const PRODUCER_GROUP_ID = process.env.AUTH_PRODUCER_GROUP_ID;
 
 export type UserType = 'Admin' | 'Employee' | 'Producer';
 
@@ -42,13 +42,13 @@ export const authConfig = {
 
   // ==================== TEMP DEBUG EVENTS ====================
   events: {
-    async signIn({ user, account, profile }) {
+    async signIn({ user, profile }) {
       console.error('========== SIGN IN EVENT ==========');
       console.error('user.email:', user?.email);
-      console.error('profile.email:', (profile as any)?.email);
-      console.error('profile.preferred_username:', (profile as any)?.preferred_username);
-      console.error('profile.upn:', (profile as any)?.upn);
-      console.error('profile.roles:', JSON.stringify((profile as any)?.roles));
+      console.error('profile.email:', profile?.email);
+      console.error('profile.preferred_username:', profile?.preferred_username);
+      console.error('profile.upn:', profile?.upn);
+      console.error('profile.roles:', JSON.stringify(profile?.roles));
       console.error('====================================');
     },
   },
@@ -57,25 +57,26 @@ export const authConfig = {
   callbacks: {
     async jwt({ token, account, profile }) {
       if (account && profile) {
+        const profileEmail = typeof profile.email === 'string' ? profile.email : undefined;
+        const preferredUsername = typeof profile.preferred_username === 'string' ? profile.preferred_username : undefined;
+        const upn = typeof profile.upn === 'string' ? profile.upn : undefined;
+        const roles = Array.isArray(profile.roles)
+          ? profile.roles.filter((role): role is string => typeof role === 'string') : undefined;
         // ==================== TEMP DEBUG ====================
         console.error('========== JWT DEBUG ==========');
-        console.error('profile.email:', JSON.stringify((profile as any).email));
-        console.error('profile.preferred_username:', (profile as any).preferred_username);
-        console.error('profile.upn:', (profile as any).upn);
-        console.error('profile.roles:', JSON.stringify((profile as any).roles));
+        console.error('profile.email:', JSON.stringify(profileEmail));
+        console.error('profile.preferred_username:', preferredUsername);
+        console.error('profile.upn:', upn);
+        console.error('profile.roles:', JSON.stringify(roles));
         console.error('ADMIN_GROUP_ID:', ADMIN_GROUP_ID);
         console.error('EMPLOYEE_GROUP_ID:', EMPLOYEE_GROUP_ID);
-        console.error('email regex match:', /^\d+@/i.test((profile as any).email || ''));
-        console.error('determineRole result:', determineRole((profile as any).roles, (profile as any).email));
+        console.error('email regex match:', /^\d+@/i.test(profileEmail || ''));
+        console.error('determineRole result:', determineRole(roles, profileEmail));
         console.error('==============================');
         // ==================== END TEMP DEBUG ====================
 
-        const email = 
-          ((profile as any).email as string | undefined) ||
-          ((profile as any).preferred_username as string | undefined) ||
-          ((profile as any).upn as string | undefined);
-        const name = (profile as any).name as string | undefined;
-        const roles = (profile as any).roles as string[] | undefined;
+        const email = profileEmail || preferredUsername || upn;
+        const name = typeof profile.name === 'string' ? profile.name : undefined;
 
         const nameParts = (name || email || '').split(' ');
         const firstName = nameParts[0] || '';
@@ -87,24 +88,25 @@ export const authConfig = {
 
         token.email = email;
         token.name = name;
-        (token as any).userType = userType;
-        (token as any).clientNumber = clientNumber;
-        (token as any).firstName = firstName;
-        (token as any).lastName = lastName;
-        (token as any).username = username;
-        (token as any).roles = roles;
+        token.userType = userType;
+        token.clientNumber = clientNumber;
+        token.firstName = firstName;
+        token.lastName = lastName;
+        token.username = username;
+        token.roles = roles;
       }
       return token;
     },
 
     async session({ session, token }) {
       if (session.user) {
-        (session.user as any).userType = (token as any).userType || null;
-        (session.user as any).clientNumber = (token as any).clientNumber || null;
-        (session.user as any).firstName = (token as any).firstName;
-        (session.user as any).lastName = (token as any).lastName;
-        (session.user as any).username = (token as any).username;
-        (session.user as any).roles = (token as any).roles;
+        const userToken = token as JWT;
+        session.user.userType = userToken.userType || null;
+        session.user.clientNumber = userToken.clientNumber || null;
+        session.user.firstName = userToken.firstName;
+        session.user.lastName = userToken.lastName;
+        session.user.username = userToken.username;
+        session.user.roles = userToken.roles;
         session.user.email = token.email as string;
         session.user.name = token.name as string;
       }
@@ -114,7 +116,7 @@ export const authConfig = {
     authorized({ auth, request: { nextUrl } }) {
       const isLoggedIn = !!auth?.user;
       const { pathname } = nextUrl;
-      const userType = (auth?.user as any)?.userType as UserType | null | undefined;
+      const userType = auth?.user?.userType;
 
       const isOnLogin = pathname.startsWith('/login');
       const isOnApiAuth = pathname.startsWith('/api/auth');

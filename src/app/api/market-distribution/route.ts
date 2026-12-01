@@ -1,11 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
+import type { ConnectionPool } from 'mssql';
 
 // server-side API that calls dbo.Solas_CurrentSeason in the GHS_FwApps database
 // and aggregates Solas Kg per Target Country.
-import { getPool, getPoolFromEnv } from '@/lib/db';
-
-function normalizeRowKeys(row: Record<string, any>) {
-  const norm: Record<string, any> = {};
+function normalizeRowKeys(row: Record<string, unknown>) {
+  const norm: Record<string, unknown> = {};
   for (const k of Object.keys(row)) {
     const key = k.replace(/\s+/g, '').toLowerCase();
     norm[key] = row[k];
@@ -13,7 +12,11 @@ function normalizeRowKeys(row: Record<string, any>) {
   return norm;
 }
 
-export async function GET(req: NextRequest) {
+function errorMessage(error: unknown): string {
+  return String(error instanceof Error ? error.message : error);
+}
+
+export async function GET() {
   try {
     // Use only ProduceTrack DB for Solas proc.
     const fallbackDb = 'ProduceTrack';
@@ -33,15 +36,15 @@ export async function GET(req: NextRequest) {
     // allow overriding the target DB for fully-qualified attempts
     const targetDb = process.env.SOLAS_DB || fallbackDb;
 
-    const tryCandidates = async (p: any) => {
+    const tryCandidates = async (p: ConnectionPool) => {
       for (const procName of candidates) {
         try {
           console.log('[market-api] trying proc:', procName);
           const res = await p.request().execute(procName);
           console.log('[market-api] succeeded with proc:', procName);
           return res;
-        } catch (e: any) {
-          const m = String(e?.message || e);
+        } catch (e: unknown) {
+          const m = errorMessage(e);
           if (!m.includes('Could not find stored procedure')) {
             // unexpected error - rethrow
             throw e;
@@ -53,7 +56,7 @@ export async function GET(req: NextRequest) {
     };
 
     // Additionally try fully-qualified proc names (database.schema.proc) via EXEC query
-    const tryFullyQualified = async (p: any) => {
+    const tryFullyQualified = async (p: ConnectionPool) => {
       for (const procName of candidates) {
         try {
           // strip any leading schema if present
@@ -63,9 +66,9 @@ export async function GET(req: NextRequest) {
           const res = await p.request().query(`EXEC ${fq}`);
           console.log('[market-api] succeeded with fully-qualified proc:', fq);
           return res;
-        } catch (e: any) {
+        } catch (e: unknown) {
           // continue on not-found; rethrow other errors
-          const m = String(e?.message || e);
+          const m = errorMessage(e);
           if (!m.toLowerCase().includes('could not find') && !m.toLowerCase().includes('object') && !m.toLowerCase().includes('does not')) {
             throw e;
           }
@@ -74,7 +77,7 @@ export async function GET(req: NextRequest) {
       return null;
     };
 
-    let result = await tryCandidates(pool);
+    let result: { recordset: Record<string, unknown>[] } | null = await tryCandidates(pool);
     if (!result) {
       // try fully-qualified on the same pool (EXEC database.schema.proc)
       result = await tryFullyQualified(pool);
@@ -90,7 +93,7 @@ export async function GET(req: NextRequest) {
           const currentDb = dbNameRes.recordset?.[0]?.currentDb;
           console.log('[market-api] connected DB (server reports):', currentDb);
         } catch (nerr) {
-          console.warn('[market-api] DB_NAME() query failed:', String((nerr as any)?.message || nerr));
+          console.warn('[market-api] DB_NAME() query failed:', errorMessage(nerr));
         }
 
         const searchSql = `SELECT SCHEMA_NAME(schema_id) AS schemaName, name FROM sys.procedures WHERE name LIKE '%Solas%' OR name LIKE '%CurrentSeason%'`;
@@ -104,8 +107,8 @@ export async function GET(req: NextRequest) {
           console.log('[market-api] found candidate proc from sys.procedures:', qualified);
           result = await pool.request().execute(qualified);
         }
-      } catch (searchErr: any) {
-        console.warn('[market-api] sys.procedures search failed:', String(searchErr?.message || searchErr));
+      } catch (searchErr: unknown) {
+        console.warn('[market-api] sys.procedures search failed:', errorMessage(searchErr));
       }
     }
 
@@ -143,9 +146,9 @@ export async function GET(req: NextRequest) {
     data.sort((a, b) => b.value - a.value);
 
     return NextResponse.json(data);
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('market-distribution API error:', err);
-    return new NextResponse(JSON.stringify({ error: err.message || 'Database error' }), {
+    return new NextResponse(JSON.stringify({ error: err instanceof Error ? err.message || 'Database error' : 'Database error' }), {
       status: 500,
       headers: { 'Content-Type': 'application/json' },
     });

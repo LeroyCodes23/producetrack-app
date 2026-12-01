@@ -89,9 +89,9 @@ export type LocationTracking = {
 }
 
 export type PalletJourney = {
-    Pallet_ID: number;
-    "Run No": number;
-    Grade: string;
-    TargetMarket: string;
-    PUC: string;
+    Pallet_ID: number | string;
+    "Run No": number | null;
+    Grade: string | null;
+    TargetMarket: string | null;
+    PUC: string | null;
 }

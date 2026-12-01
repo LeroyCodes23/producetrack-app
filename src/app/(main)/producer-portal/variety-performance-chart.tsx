@@ -13,15 +13,9 @@ const chartConfig = {
         label: "Total Bins",
         color: "hsl(var(--chart-1))",
     },
-    totalCartons: {
-        label: "Total Cartons",
-        color: "hsl(var(--chart-2))",
-    },
 } satisfies ChartConfig;
 
 export default function VarietyPerformanceChart({ data }: VarietyPerformanceChartProps) {
-    const CARTONS_PER_BIN = 25; // Mock conversion rate
-
     const processedData = data.reduce((acc, bin) => {
         const variety = bin.Variety ?? "Unknown";
         if (!acc[variety]) {
@@ -34,10 +28,7 @@ export default function VarietyPerformanceChart({ data }: VarietyPerformanceChar
         return acc;
     }, {} as Record<string, { variety: string, totalBins: number }>);
 
-    const chartData = Object.values(processedData).map(item => ({
-        ...item,
-        totalCartons: item.totalBins * CARTONS_PER_BIN,
-    })).slice(0, 7); // Limiting to 7 varieties for better visibility
+    const chartData = Object.values(processedData).slice(0, 7);
 
 
     return (
@@ -71,7 +62,6 @@ export default function VarietyPerformanceChart({ data }: VarietyPerformanceChar
                     <ChartLegend content={<ChartLegendContent />} />
                     {/* barSize keeps bars from being too wide */}
                     <Bar dataKey="totalBins" fill="var(--color-totalBins)" radius={4} barSize={18} />
-                    <Bar dataKey="totalCartons" fill="var(--color-totalCartons)" radius={4} barSize={18} />
                 </BarChart>
             </ResponsiveContainer>
         </ChartContainer>

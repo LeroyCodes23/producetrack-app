@@ -1,6 +1,7 @@
 'use client';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import Image from 'next/image';
 import styles from './style.module.css';
 import { signInWithMicrosoft } from './actions';
 
@@ -10,15 +11,19 @@ export default function LoginPage() {
       <div className="absolute inset-0 bg-black/50" />
       <Card className="w-full z-10" style={{ maxWidth: '420px', minWidth: '340px', padding: '0' }}>
         <CardHeader className="flex flex-col items-center justify-center">
-          <img
+          <Image
             src="/Citrusdal_Light.png"
             alt="Citrusdal Logo"
+            width={120}
+            height={88}
             className="dark:hidden"
             style={{ width: '120px', height: 'auto', marginBottom: '4px' }}
           />
-          <img
+          <Image
             src="/Citrusdal_Dark.png"
             alt="Citrusdal Logo"
+            width={120}
+            height={88}
             className="hidden dark:block"
             style={{ width: '120px', height: 'auto', marginBottom: '4px' }}
           />
@@ -48,7 +53,7 @@ export default function LoginPage() {
             </button>
           </form>
           <p className="text-xs text-gray-500 text-center mt-2">
-            Don't have an account? Just sign in — you'll be registered automatically as a Producer.
+            Don&apos;t have an account? Just sign in — you&apos;ll be registered automatically as a Producer.
           </p>
           <p className="text-xs text-gray-400 text-center">
             For Admin access, contact IT.

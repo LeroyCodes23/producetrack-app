@@ -25,7 +25,7 @@ export default function SizePerMassPage() {
     <div className="flex flex-col w-full space-y-4">
       <div>
         <h1 className="font-headline text-3xl font-bold">Size Per Mass Analysis</h1>
-        <p className="text-muted-foreground">Analyze fruit size, mass, and value to identify the 'Oes Skat' (Harvest Treasure).</p>
+        <p className="text-muted-foreground">Analyze fruit size, mass, and value to identify the &apos;Oes Skat&apos; (Harvest Treasure).</p>
       </div>
 
       <Card>

@@ -1,0 +1,568 @@
+
+-- REVIEW DRAFT ONLY: do not apply without DBA review and reconciliation.
+-- This draft changes a shared procedure and must be tested against all consumers.
+-- Delivery rows are aggregated per orchard; delivery-level identifiers are no longer returned.
+-- It reads PaltrackRF2023, PaltrackRF2024 and PaltrackRF2025 only.
+-- Duplicate bin scans use the latest IN_DATE_TIME; producer mismatches are excluded.
+-- ProjectionCandidates and HasUnmatchedDelivery expose data-quality warnings.
+-- HasProducerConflict requires consumers to reject rows with ambiguous ownership.
+-- The Farm Economics API deliberately refuses the older procedure contract.
+CREATE OR ALTER PROC [dbo].[stpBI_Orchard_Projection_vs_Delivery]
+    @SeasonFrom int = 2023,
+    @OnlyUnmatched bit = 0
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    IF EXISTS (
+        SELECT 1 FROM PaltrackRF2023.dbo.pp_bin_register
+        WHERE in_type = 'D' AND (TRY_CONVERT(int, SEASON) >= @SeasonFrom OR TRY_CONVERT(int, SEASON) IS NULL)
+          AND (TRY_CONVERT(int, SEASON) IS NULL OR IN_NUMBER IS NULL OR RUN_NUMBER IS NULL
+               OR NULLIF(LTRIM(RTRIM(BINNUMBER)), '') IS NULL OR IN_DATE_TIME IS NULL OR IN_WEIGHT IS NULL)
+    ) OR EXISTS (
+        SELECT 1 FROM PaltrackRF2024.dbo.pp_bin_register
+        WHERE in_type = 'D' AND (TRY_CONVERT(int, SEASON) >= @SeasonFrom OR TRY_CONVERT(int, SEASON) IS NULL)
+          AND (TRY_CONVERT(int, SEASON) IS NULL OR IN_NUMBER IS NULL OR RUN_NUMBER IS NULL
+               OR NULLIF(LTRIM(RTRIM(BINNUMBER)), '') IS NULL OR IN_DATE_TIME IS NULL OR IN_WEIGHT IS NULL)
+    ) OR EXISTS (
+        SELECT 1 FROM PaltrackRF2025.dbo.pp_bin_register
+        WHERE in_type = 'D' AND (TRY_CONVERT(int, SEASON) >= @SeasonFrom OR TRY_CONVERT(int, SEASON) IS NULL)
+          AND (TRY_CONVERT(int, SEASON) IS NULL OR IN_NUMBER IS NULL OR RUN_NUMBER IS NULL
+               OR NULLIF(LTRIM(RTRIM(BINNUMBER)), '') IS NULL OR IN_DATE_TIME IS NULL OR IN_WEIGHT IS NULL)
+    )
+        THROW 51000, 'Delivery records have incomplete bin identifiers or weights.', 1;
+
+    ------------------------------------------------------------------
+    -- 1) PROJECTION SIDE (Base Data)
+    ------------------------------------------------------------------
+    ;WITH Projection AS (
+        SELECT
+            FH.U_Season                                   AS Season,
+            O.DocEntry                                    AS ProjectionDocEntry,
+            FL.U_CardCode COLLATE Latin1_General_CI_AS    AS CardCode,
+            ISNULL(OCRD.FatherCard COLLATE Latin1_General_CI_AS, FL.U_CardCode COLLATE Latin1_General_CI_AS) AS FatherCardCode,
+            OCRD.CardName COLLATE Latin1_General_CI_AS    AS ProducerName,
+            CONVERT(varchar(50), O.U_PUCNo) COLLATE Latin1_General_CI_AS AS PUC,
+            CONVERT(varchar(50), O.u_orchard) COLLATE Latin1_General_CI_AS AS Orchard,
+            CG.Description COLLATE Latin1_General_CI_AS   AS FruitGroup,
+            O.U_ItemCode COLLATE Latin1_General_CI_AS     AS FruitCode,
+            O.U_YearPlnt                                  AS PlantYear,
+            (o.U_Season - O.U_YearPlnt)                   AS Age,
+
+            o.U_TrWidth                                   AS TreeWidth,
+            o.U_RowWidth                                  AS RowWidth,
+            o.U_TreeCnt                                   AS TreeCount,
+            o.U_BigStatus                                 AS BIGStatus,
+
+            CASE WHEN ISNULL(o.U_Hectars,0) = 0
+                 THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000)
+                 WHEN ISNULL(o.U_Hectars,0) > 0
+                 THEN ISNULL(o.U_Hectars,0)
+                 ELSE 0 END                               AS U_Hectars,
+
+            CASE
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) > 10 THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_Great10/100)
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) = 10 THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_10Years/100)
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) = 9  THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_9Years/100)
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) = 8  THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_8Years/100)
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) = 7  THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_7Years/100)
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) = 6  THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_6Years/100)
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) = 5  THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_5Years/100)
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) = 4  THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_4Years/100)
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) = 3  THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_3Years/100)
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) = 2  THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_2Years/100)
+                WHEN ISNULL(o.U_Hectars,0) = 0 AND (o.U_Season - O.U_YearPlnt) = 1  THEN ((o.U_TrWidth * o.U_RowWidth * o.U_TreeCnt) / 10000) * (V.U_1Years/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) > 10 THEN ISNULL(o.U_Hectars,0) * (V.U_Great10/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) = 10 THEN ISNULL(o.U_Hectars,0) * (V.U_10Years/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) = 9  THEN ISNULL(o.U_Hectars,0) * (V.U_9Years/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) = 8  THEN ISNULL(o.U_Hectars,0) * (V.U_8Years/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) = 7  THEN ISNULL(o.U_Hectars,0) * (V.U_7Years/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) = 6  THEN ISNULL(o.U_Hectars,0) * (V.U_6Years/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) = 5  THEN ISNULL(o.U_Hectars,0) * (V.U_5Years/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) = 4  THEN ISNULL(o.U_Hectars,0) * (V.U_4Years/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) = 3  THEN ISNULL(o.U_Hectars,0) * (V.U_3Years/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) = 2  THEN ISNULL(o.U_Hectars,0) * (V.U_2Years/100)
+                WHEN ISNULL(o.U_Hectars,0) > 0 AND (o.U_Season - O.U_YearPlnt) = 1  THEN ISNULL(o.U_Hectars,0) * (V.U_1Years/100)
+                ELSE 0
+            END                                           AS Bearing_Ha,
+
+            CASE
+                WHEN (o.U_Season - O.U_YearPlnt) > 10 THEN V.U_Great10
+                WHEN (o.U_Season - O.U_YearPlnt) = 10 THEN V.U_10Years
+                WHEN (o.U_Season - O.U_YearPlnt) = 9  THEN V.U_9Years
+                WHEN (o.U_Season - O.U_YearPlnt) = 8  THEN V.U_8Years
+                WHEN (o.U_Season - O.U_YearPlnt) = 7  THEN V.U_7Years
+                WHEN (o.U_Season - O.U_YearPlnt) = 6  THEN V.U_6Years
+                WHEN (o.U_Season - O.U_YearPlnt) = 5  THEN V.U_5Years
+                WHEN (o.U_Season - O.U_YearPlnt) = 4  THEN V.U_4Years
+                WHEN (o.U_Season - O.U_YearPlnt) = 3  THEN V.U_3Years
+                WHEN (o.U_Season - O.U_YearPlnt) = 2  THEN V.U_2Years
+                WHEN (o.U_Season - O.U_YearPlnt) = 1  THEN V.U_1Years
+                ELSE NULL
+            END                                           AS AgeFactorPct
+        FROM GHC_SBO.dbo.[@BK_FARMS]        FH
+        LEFT JOIN GHC_SBO.dbo.[@BK_FARMSLINES] FL
+               ON FH.DocEntry = FL.DocEntry
+        LEFT JOIN GHC_SBO.dbo.[@BK_ORCHARDS]   O
+               ON FL.U_FarmCode COLLATE Latin1_General_CI_AS = O.U_Farm COLLATE Latin1_General_CI_AS
+              AND TRY_CONVERT(int, O.U_Season) = TRY_CONVERT(int, FH.U_Season)
+        LEFT JOIN GHC_SBO.dbo.[@VARIETY]       V
+               ON RIGHT(O.U_ItemCode,3) COLLATE Latin1_General_CI_AS = V.Code COLLATE Latin1_General_CI_AS
+        LEFT JOIN GHC_SBO.dbo.OCRD
+               ON OCRD.CardCode COLLATE Latin1_General_CI_AS = FL.U_CardCode COLLATE Latin1_General_CI_AS
+        LEFT JOIN GHS_FwApps.dbo.FPS_CultivarGrp_FruitCode CFC
+               ON O.U_ItemCode COLLATE Latin1_General_CI_AS = CFC.FruitCode COLLATE Latin1_General_CI_AS
+              AND TRY_CONVERT(int, CFC.Season) = TRY_CONVERT(int, FH.U_Season)
+        LEFT JOIN GHS_FwApps.dbo.FPS_CultivarGrp CG ON CFC.CultivarGrp_Id = CG.ID
+        WHERE O.U_PUCNo IS NOT NULL
+          AND FH.U_Season >= @SeasonFrom
+    ),
+
+    ProjectionKeyed AS (
+        SELECT
+            p.*,
+            CAST(
+                CONCAT(
+                    CAST(p.Season AS varchar(4)), '-',
+                    CASE
+                        WHEN CAST(p.FatherCardCode AS varchar(50)) LIKE '%[A-Za-z]%' 
+                            THEN CAST(p.FatherCardCode AS varchar(50)) COLLATE Latin1_General_CI_AS
+                        WHEN LEN(LTRIM(RTRIM(CAST(p.FatherCardCode AS varchar(50))))) < 5 
+                            THEN LEFT(LTRIM(RTRIM(CAST(p.FatherCardCode AS varchar(50)))) + '00000', 5) COLLATE Latin1_General_CI_AS
+                        ELSE CAST(p.FatherCardCode AS varchar(50)) COLLATE Latin1_General_CI_AS
+                    END,
+                    '-',
+                    CAST(p.PUC     AS varchar(50)) COLLATE Latin1_General_CI_AS, '-',
+                    CAST(p.Orchard AS varchar(50)) COLLATE Latin1_General_CI_AS
+                )
+                AS varchar(200)
+            ) COLLATE Latin1_General_CI_AS AS Match_Key
+        FROM Projection p
+    ),
+
+    ProjectionRanked AS (
+        SELECT p.*,
+               ROW_NUMBER() OVER (
+                   PARTITION BY p.Match_Key
+                   ORDER BY p.ProjectionDocEntry, p.FruitCode, p.CardCode, p.FruitGroup,
+                            p.ProducerName, p.PlantYear, p.Age, p.TreeWidth, p.RowWidth,
+                            p.TreeCount, p.BIGStatus, p.U_Hectars, p.Bearing_Ha, p.AgeFactorPct
+               ) AS ProjectionRow,
+               COUNT(*) OVER (PARTITION BY p.Match_Key) AS ProjectionCandidates,
+               CASE WHEN MIN(COALESCE(LTRIM(RTRIM(p.FatherCardCode)), '')) OVER (PARTITION BY p.Match_Key)
+                       <> MAX(COALESCE(LTRIM(RTRIM(p.FatherCardCode)), '')) OVER (PARTITION BY p.Match_Key)
+                    THEN 1 ELSE 0 END AS ProjectionOwnerConflict
+        FROM ProjectionKeyed p
+    ),
+
+    ------------------------------------------------------------------
+    -- 2) DELIVERY SIDE
+    ------------------------------------------------------------------
+    POBase AS (
+        SELECT FA.U_Season AS Season,
+               OC.FatherCard,
+               OC.CardCode,
+               FL.U_FarmCode AS Farm,
+               CONVERT(varchar(50), O.U_PUCNo) COLLATE Latin1_General_CI_AS     AS PUC,
+               CONVERT(varchar(50), O.U_Orchard) COLLATE Latin1_General_CI_AS AS Orchard,
+               O.DocEntry    AS Orchard_DocEntry
+        FROM (
+            SELECT CS.U_Seasn AS Season, OCRD.FatherCard COLLATE Latin1_General_CI_AS AS FatherCard, OCRD.CardCode COLLATE Latin1_General_CI_AS AS CardCode
+            FROM GHC_SBO.dbo.OCRD
+            JOIN GHC_SBO.dbo.[@SD_CONTRACTS] CS
+                 ON OCRD.FatherCard COLLATE Latin1_General_CI_AS = CS.U_CardCode COLLATE Latin1_General_CI_AS
+                AND CS.U_Seasn >= @SeasonFrom
+            WHERE GroupCode = 102 AND FatherCard IS NOT NULL
+            GROUP BY CS.U_Seasn, OCRD.FatherCard, OCRD.CardCode
+
+            UNION ALL
+
+            SELECT CS.U_Seasn, C.CardCode COLLATE Latin1_General_CI_AS, C.CardCode COLLATE Latin1_General_CI_AS
+            FROM GHC_SBO.dbo.OCRD C
+            LEFT JOIN GHC_SBO.dbo.OCRD F
+                   ON C.CardCode COLLATE Latin1_General_CI_AS = F.FatherCard COLLATE Latin1_General_CI_AS
+                  AND F.GroupCode = '102' AND F.FatherCard IS NOT NULL
+            JOIN GHC_SBO.dbo.[@SD_CONTRACTS] CS
+                 ON C.CardCode COLLATE Latin1_General_CI_AS = CS.U_CardCode COLLATE Latin1_General_CI_AS
+                AND CS.U_Seasn >= @SeasonFrom
+            WHERE C.GroupCode = 102 AND C.FatherCard IS NULL AND F.CardCode IS NULL
+            GROUP BY CS.U_Seasn, C.CardCode, C.CardCode
+        ) OC
+        JOIN GHC_SBO.dbo.[@BK_FARMSLINES] FL
+               ON OC.CardCode COLLATE Latin1_General_CI_AS = FL.U_CardCode COLLATE Latin1_General_CI_AS
+        JOIN GHC_SBO.dbo.[@BK_FARMS]       FA
+               ON FL.DocEntry = FA.DocEntry AND TRY_CONVERT(int, FA.U_Season) = TRY_CONVERT(int, OC.Season)
+        JOIN GHC_SBO.dbo.[@BK_ORCHARDS]    O
+               ON FL.U_FarmCode COLLATE Latin1_General_CI_AS = O.U_Farm COLLATE Latin1_General_CI_AS
+              AND TRY_CONVERT(int, O.U_Season) = TRY_CONVERT(int, FA.U_Season)
+    ),
+
+    PO AS (
+        SELECT Season, FatherCard, CardCode, Farm, PUC, Orchard, Orchard_DocEntry
+        FROM (
+            SELECT po.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY po.Season, po.CardCode, po.PUC, po.Orchard
+                       ORDER BY po.Orchard_DocEntry, po.Farm
+                   ) AS OrchardRow
+            FROM POBase po
+        ) ranked
+        WHERE OrchardRow = 1
+    ),
+
+    Bins2023 AS (
+        SELECT br.*,
+               ROW_NUMBER() OVER (
+                   PARTITION BY br.SEASON, br.IN_NUMBER, br.RUN_NUMBER, br.BINNUMBER
+                   ORDER BY br.IN_DATE_TIME DESC, br.TRANS_DATE_TIME DESC, br.IN_WEIGHT DESC,
+                            br.CLIENT, br.FARM, br.ORCHARD, br.PACKHOUSE, br.VAR_GRP, br.VARIETY
+               ) AS BinScanRow
+        FROM PaltrackRF2023.dbo.pp_bin_register br
+        WHERE br.in_type COLLATE Latin1_General_CI_AS = 'D'
+    ),
+    Bins2024 AS (
+        SELECT br.*,
+               ROW_NUMBER() OVER (
+                   PARTITION BY br.SEASON, br.IN_NUMBER, br.RUN_NUMBER, br.BINNUMBER
+                   ORDER BY br.IN_DATE_TIME DESC, br.TRANS_DATE_TIME DESC, br.IN_WEIGHT DESC,
+                            br.CLIENT, br.FARM, br.ORCHARD, br.PACKHOUSE, br.VAR_GRP, br.VARIETY
+               ) AS BinScanRow
+        FROM PaltrackRF2024.dbo.pp_bin_register br
+        WHERE br.in_type COLLATE Latin1_General_CI_AS = 'D'
+    ),
+    Bins2025 AS (
+        SELECT br.*,
+               ROW_NUMBER() OVER (
+                   PARTITION BY br.SEASON, br.IN_NUMBER, br.RUN_NUMBER, br.BINNUMBER
+                   ORDER BY br.IN_DATE_TIME DESC, br.TRANS_DATE_TIME DESC, br.IN_WEIGHT DESC,
+                            br.CLIENT, br.FARM, br.ORCHARD, br.PACKHOUSE, br.VAR_GRP, br.VARIETY
+               ) AS BinScanRow
+        FROM PaltrackRF2025.dbo.pp_bin_register br
+        WHERE br.in_type COLLATE Latin1_General_CI_AS = 'D'
+    ),
+
+    Delivery AS (
+        SELECT br.SEASON AS Season,
+               CONVERT(date, IN_DATE_TIME) AS Delivery_Date,
+               CONVERT(varchar(100), br.IN_NUMBER) COLLATE Latin1_General_CI_AS AS Del_Number,
+               CONVERT(varchar(100), br.Run_number) COLLATE Latin1_General_CI_AS AS Run_Number,
+               ISNULL(O.FatherCard COLLATE Latin1_General_CI_AS, O.CardCode COLLATE Latin1_General_CI_AS) AS Producer,
+               CASE WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                     AND rh.client COLLATE Latin1_General_CI_AS IN ('4060','1842','4010','3950') THEN 'Organies'
+                    WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                     AND rh.client COLLATE Latin1_General_CI_AS IN ('4444','3705')                 THEN 'ChemFree'
+                    ELSE 'Gewoon' END COLLATE Latin1_General_CI_AS AS Tipe,
+               RTRIM(br.farm) COLLATE Latin1_General_CI_AS AS PUC,
+               RTRIM(br.orchard) COLLATE Latin1_General_CI_AS AS Orchard,
+               br.PACKHOUSE COLLATE Latin1_General_CI_AS AS Delivered_Packhouse,
+               br.VAR_GRP COLLATE Latin1_General_CI_AS AS Cultivar,
+               br.VARIETY COLLATE Latin1_General_CI_AS AS Variety,
+               SUM(1) AS OGBins,
+               SUM(IN_WEIGHT) AS OGBins_KG,
+               O.Orchard_DocEntry
+        FROM Bins2023 br
+        OUTER APPLY (
+            SELECT TOP 1 rh.complex_code, rh.client
+            FROM PaltrackRF2023.dbo.pp_run_header rh
+            WHERE CONVERT(varchar(100), br.RUN_NUMBER) COLLATE Latin1_General_CI_AS
+                = CONVERT(varchar(100), rh.RUN_NUMBER) COLLATE Latin1_General_CI_AS
+            ORDER BY rh.complex_code, rh.client
+        ) rh
+        JOIN PO O
+          ON  TRY_CONVERT(int, O.Season) = TRY_CONVERT(int, br.SEASON)
+          AND RTRIM(br.ORCHARD) COLLATE Latin1_General_CI_AS = CAST(O.Orchard AS varchar(50)) COLLATE Latin1_General_CI_AS
+          AND RTRIM(br.FARM)    COLLATE Latin1_General_CI_AS = CAST(O.PUC     AS varchar(50)) COLLATE Latin1_General_CI_AS
+          AND RTRIM(LTRIM(br.CLIENT)) COLLATE Latin1_General_CI_AS = RTRIM(LTRIM(O.CardCode)) COLLATE Latin1_General_CI_AS
+        WHERE br.BinScanRow = 1
+          AND EXISTS (SELECT 1 FROM GHS_FwApps.dbo.Site S WHERE br.PACKHOUSE COLLATE Latin1_General_CI_AS = S.complex_code COLLATE Latin1_General_CI_AS)
+        GROUP BY br.SEASON, CONVERT(date, IN_DATE_TIME), br.Run_number, br.IN_NUMBER,
+                 ISNULL(O.FatherCard COLLATE Latin1_General_CI_AS, O.CardCode COLLATE Latin1_General_CI_AS),
+                 CASE WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                       AND rh.client COLLATE Latin1_General_CI_AS IN ('4060','1842','4010','3950') THEN 'Organies'
+                      WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                       AND rh.client COLLATE Latin1_General_CI_AS IN ('4444','3705')                 THEN 'ChemFree'
+                      ELSE 'Gewoon' END COLLATE Latin1_General_CI_AS,
+                 RTRIM(br.farm) COLLATE Latin1_General_CI_AS, RTRIM(br.orchard) COLLATE Latin1_General_CI_AS, br.PACKHOUSE COLLATE Latin1_General_CI_AS,
+                 br.var_grp COLLATE Latin1_General_CI_AS, br.variety COLLATE Latin1_General_CI_AS, O.Orchard_DocEntry
+
+        UNION ALL
+
+        SELECT br.SEASON, CONVERT(date, IN_DATE_TIME),
+               CONVERT(varchar(100), br.IN_NUMBER) COLLATE Latin1_General_CI_AS, CONVERT(varchar(100), br.Run_number) COLLATE Latin1_General_CI_AS,
+               ISNULL(O.FatherCard COLLATE Latin1_General_CI_AS, O.CardCode COLLATE Latin1_General_CI_AS),
+               CASE WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                     AND rh.client COLLATE Latin1_General_CI_AS IN ('4060','1842','4010','3950') THEN 'Organies'
+                    WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                     AND rh.client COLLATE Latin1_General_CI_AS IN ('4444','3705')                 THEN 'ChemFree'
+                    ELSE 'Gewoon' END COLLATE Latin1_General_CI_AS,
+               RTRIM(br.farm) COLLATE Latin1_General_CI_AS, RTRIM(br.orchard) COLLATE Latin1_General_CI_AS,
+               br.PACKHOUSE COLLATE Latin1_General_CI_AS, br.VAR_GRP COLLATE Latin1_General_CI_AS, br.VARIETY COLLATE Latin1_General_CI_AS,
+               SUM(1), SUM(IN_WEIGHT), O.Orchard_DocEntry
+        FROM Bins2024 br
+        OUTER APPLY (
+            SELECT TOP 1 rh.complex_code, rh.client
+            FROM PaltrackRF2024.dbo.pp_run_header rh
+            WHERE CONVERT(varchar(100), br.RUN_NUMBER) COLLATE Latin1_General_CI_AS
+                = CONVERT(varchar(100), rh.RUN_NUMBER) COLLATE Latin1_General_CI_AS
+            ORDER BY rh.complex_code, rh.client
+        ) rh
+        JOIN PO O
+          ON  TRY_CONVERT(int, O.Season) = TRY_CONVERT(int, br.SEASON)
+          AND RTRIM(br.ORCHARD) COLLATE Latin1_General_CI_AS = CAST(O.Orchard AS varchar(50)) COLLATE Latin1_General_CI_AS
+          AND RTRIM(br.FARM)    COLLATE Latin1_General_CI_AS = CAST(O.PUC     AS varchar(50)) COLLATE Latin1_General_CI_AS
+          AND RTRIM(LTRIM(br.CLIENT)) COLLATE Latin1_General_CI_AS = RTRIM(LTRIM(O.CardCode)) COLLATE Latin1_General_CI_AS
+        WHERE br.BinScanRow = 1
+          AND EXISTS (SELECT 1 FROM GHS_FwApps.dbo.Site S WHERE br.PACKHOUSE COLLATE Latin1_General_CI_AS = S.complex_code COLLATE Latin1_General_CI_AS)
+        GROUP BY br.SEASON, CONVERT(date, IN_DATE_TIME), br.Run_number, br.IN_NUMBER,
+                 ISNULL(O.FatherCard COLLATE Latin1_General_CI_AS, O.CardCode COLLATE Latin1_General_CI_AS),
+                 CASE WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                       AND rh.client COLLATE Latin1_General_CI_AS IN ('4060','1842','4010','3950') THEN 'Organies'
+                      WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                       AND rh.client COLLATE Latin1_General_CI_AS IN ('4444','3705')                 THEN 'ChemFree'
+                      ELSE 'Gewoon' END COLLATE Latin1_General_CI_AS,
+                 RTRIM(br.farm) COLLATE Latin1_General_CI_AS, RTRIM(br.orchard) COLLATE Latin1_General_CI_AS, br.PACKHOUSE COLLATE Latin1_General_CI_AS,
+                 br.var_grp COLLATE Latin1_General_CI_AS, br.variety COLLATE Latin1_General_CI_AS, O.Orchard_DocEntry
+
+        UNION ALL
+
+        SELECT br.SEASON, CONVERT(date, IN_DATE_TIME),
+               CONVERT(varchar(100), br.IN_NUMBER) COLLATE Latin1_General_CI_AS, CONVERT(varchar(100), br.Run_number) COLLATE Latin1_General_CI_AS,
+               ISNULL(O.FatherCard COLLATE Latin1_General_CI_AS, O.CardCode COLLATE Latin1_General_CI_AS),
+               CASE WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                     AND rh.client COLLATE Latin1_General_CI_AS IN ('4060','1842','4010','3950') THEN 'Organies'
+                    WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                     AND rh.client COLLATE Latin1_General_CI_AS IN ('4444','3705')                 THEN 'ChemFree'
+                    ELSE 'Gewoon' END COLLATE Latin1_General_CI_AS,
+               RTRIM(br.farm) COLLATE Latin1_General_CI_AS, RTRIM(br.orchard) COLLATE Latin1_General_CI_AS,
+               br.PACKHOUSE COLLATE Latin1_General_CI_AS, br.VAR_GRP COLLATE Latin1_General_CI_AS, br.VARIETY COLLATE Latin1_General_CI_AS,
+               SUM(1), SUM(IN_WEIGHT), O.Orchard_DocEntry
+        FROM Bins2025 br
+        OUTER APPLY (
+            SELECT TOP 1 rh.complex_code, rh.client
+            FROM PaltrackRF2025.dbo.pp_run_header rh
+            WHERE CONVERT(varchar(100), br.RUN_NUMBER) COLLATE Latin1_General_CI_AS
+                = CONVERT(varchar(100), rh.RUN_NUMBER) COLLATE Latin1_General_CI_AS
+            ORDER BY rh.complex_code, rh.client
+        ) rh
+        JOIN PO O
+          ON  TRY_CONVERT(int, O.Season) = TRY_CONVERT(int, br.SEASON)
+          AND RTRIM(br.ORCHARD) COLLATE Latin1_General_CI_AS = CAST(O.Orchard AS varchar(50)) COLLATE Latin1_General_CI_AS
+          AND RTRIM(br.FARM)    COLLATE Latin1_General_CI_AS = CAST(O.PUC     AS varchar(50)) COLLATE Latin1_General_CI_AS
+          AND RTRIM(LTRIM(br.CLIENT)) COLLATE Latin1_General_CI_AS = RTRIM(LTRIM(O.CardCode)) COLLATE Latin1_General_CI_AS
+        WHERE br.BinScanRow = 1
+          AND EXISTS (SELECT 1 FROM GHS_FwApps.dbo.Site S WHERE br.PACKHOUSE COLLATE Latin1_General_CI_AS = S.complex_code COLLATE Latin1_General_CI_AS)
+        GROUP BY br.SEASON, CONVERT(date, IN_DATE_TIME), br.Run_number, br.IN_NUMBER,
+                 ISNULL(O.FatherCard COLLATE Latin1_General_CI_AS, O.CardCode COLLATE Latin1_General_CI_AS),
+                 CASE WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                       AND rh.client COLLATE Latin1_General_CI_AS IN ('4060','1842','4010','3950') THEN 'Organies'
+                      WHEN rh.complex_code COLLATE Latin1_General_CI_AS = 'PS2'
+                       AND rh.client COLLATE Latin1_General_CI_AS IN ('4444','3705')                 THEN 'ChemFree'
+                      ELSE 'Gewoon' END COLLATE Latin1_General_CI_AS,
+                 RTRIM(br.farm) COLLATE Latin1_General_CI_AS, RTRIM(br.orchard) COLLATE Latin1_General_CI_AS, br.PACKHOUSE COLLATE Latin1_General_CI_AS,
+                 br.var_grp COLLATE Latin1_General_CI_AS, br.variety COLLATE Latin1_General_CI_AS, O.Orchard_DocEntry
+    ),
+
+    DeliveryKeyed AS (
+        SELECT
+            d.*,
+            CAST(
+                CONCAT(
+                    CAST(d.Season AS varchar(4)), '-',
+                    CASE
+                        WHEN CAST(d.Producer AS varchar(50)) LIKE '%[A-Za-z]%' THEN CAST(d.Producer AS varchar(50)) COLLATE Latin1_General_CI_AS
+                        WHEN LEN(LTRIM(RTRIM(CAST(d.Producer AS varchar(50))))) < 5 THEN LEFT(LTRIM(RTRIM(CAST(d.Producer AS varchar(50)))) + '00000', 5) COLLATE Latin1_General_CI_AS
+                        ELSE CAST(d.Producer AS varchar(50)) COLLATE Latin1_General_CI_AS
+                    END,
+                    '-',
+                    CAST(d.PUC     AS varchar(50)) COLLATE Latin1_General_CI_AS, '-',
+                    CAST(d.Orchard AS varchar(50)) COLLATE Latin1_General_CI_AS
+                )
+                AS varchar(200)
+            ) COLLATE Latin1_General_CI_AS AS Match_Key
+        FROM Delivery d
+    ),
+
+    DeliveryGrouped AS (
+        SELECT Match_Key,
+               MAX(Season) AS Season,
+               CAST(NULL AS date) AS Delivery_Date,
+               CAST(NULL AS varchar(100)) AS Del_Number,
+               CAST(NULL AS varchar(100)) AS Run_Number,
+               MAX(Producer) AS Producer,
+               CASE WHEN MIN(COALESCE(LTRIM(RTRIM(Producer)), ''))
+                       <> MAX(COALESCE(LTRIM(RTRIM(Producer)), ''))
+                    THEN 1 ELSE 0 END AS DeliveryOwnerConflict,
+               CAST(NULL AS varchar(50)) AS Tipe,
+               MAX(PUC) AS PUC,
+               MAX(Orchard) AS Orchard,
+               CAST(NULL AS varchar(100)) AS Delivered_Packhouse,
+               MAX(Variety) AS Variety,
+               SUM(OGBins) AS OGBins,
+               SUM(OGBins_KG) AS OGBins_KG,
+               CAST(NULL AS int) AS Orchard_DocEntry
+        FROM DeliveryKeyed
+        GROUP BY Match_Key
+    ),
+
+    CandidateBins AS (
+        SELECT SEASON, CLIENT, FARM, ORCHARD, PACKHOUSE FROM Bins2023 WHERE BinScanRow = 1
+        UNION ALL
+        SELECT SEASON, CLIENT, FARM, ORCHARD, PACKHOUSE FROM Bins2024 WHERE BinScanRow = 1
+        UNION ALL
+        SELECT SEASON, CLIENT, FARM, ORCHARD, PACKHOUSE FROM Bins2025 WHERE BinScanRow = 1
+    )
+
+    ------------------------------------------------------------------
+    -- 3) FINAL OUTPUT
+    ------------------------------------------------------------------
+    SELECT
+        COALESCE(p.Match_Key, d.Match_Key) COLLATE Latin1_General_CI_AS AS Match_Key,
+        CASE
+            WHEN p.Match_Key IS NOT NULL AND d.Match_Key IS NOT NULL THEN 'MATCHED'
+            WHEN p.Match_Key IS NOT NULL AND d.Match_Key IS NULL     THEN 'PROJECTED_ONLY'
+            WHEN p.Match_Key IS NULL     AND d.Match_Key IS NOT NULL THEN 'DELIVERED_ONLY'
+        END AS Match_Status,
+
+        p.Season              AS [Season],
+        p.FatherCardCode      AS [Pad_Producer], 
+        p.ProducerName        AS [ProducerName],
+        p.PUC                 AS [PUC],
+        p.Orchard             AS [Orchard],
+        p.FruitGroup          AS [FruitGroup],
+        
+        -- SWAPPED TO VARIETY AS REQUESTED
+        COALESCE(NULLIF(RIGHT(p.FruitCode, 3), ''), d.Variety) AS [Cultivar],
+        
+        p.FruitCode           AS [FruitCode],
+        p.PlantYear           AS [PlantYear],
+        p.TreeCount           AS [TreeCount],
+        p.BIGStatus           AS [BIGStatus],
+        p.Age                 AS [Age],
+        p.U_Hectars           AS [U_Hectars],
+        p.Bearing_Ha          AS [Bearing_Ha],
+        p.ProjectionCandidates AS [ProjectionCandidates],
+        CASE WHEN p.ProjectionOwnerConflict = 1 OR d.DeliveryOwnerConflict = 1
+                  OR (p.FatherCardCode IS NOT NULL AND d.Producer IS NOT NULL
+                      AND LTRIM(RTRIM(p.FatherCardCode)) <> LTRIM(RTRIM(d.Producer)))
+             THEN 1 ELSE 0 END AS [HasProducerConflict],
+        CASE WHEN EXISTS (
+            SELECT 1
+            FROM CandidateBins b
+            WHERE TRY_CONVERT(int, b.SEASON) = TRY_CONVERT(int, COALESCE(p.Season, d.Season))
+              AND EXISTS (
+                  SELECT 1 FROM PO candidate
+                  WHERE TRY_CONVERT(int, candidate.Season) = TRY_CONVERT(int, b.SEASON)
+                    AND RTRIM(b.ORCHARD) COLLATE Latin1_General_CI_AS = candidate.Orchard COLLATE Latin1_General_CI_AS
+                    AND RTRIM(b.FARM) COLLATE Latin1_General_CI_AS = candidate.PUC COLLATE Latin1_General_CI_AS
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM PO candidate
+                  WHERE TRY_CONVERT(int, candidate.Season) = TRY_CONVERT(int, b.SEASON)
+                    AND RTRIM(b.ORCHARD) COLLATE Latin1_General_CI_AS = candidate.Orchard COLLATE Latin1_General_CI_AS
+                    AND RTRIM(b.FARM) COLLATE Latin1_General_CI_AS = candidate.PUC COLLATE Latin1_General_CI_AS
+                    AND RTRIM(LTRIM(b.CLIENT)) COLLATE Latin1_General_CI_AS = RTRIM(LTRIM(candidate.CardCode)) COLLATE Latin1_General_CI_AS
+              )
+              AND EXISTS (
+                  SELECT 1 FROM GHS_FwApps.dbo.Site S
+                  WHERE b.PACKHOUSE COLLATE Latin1_General_CI_AS = S.complex_code COLLATE Latin1_General_CI_AS
+              )
+        ) THEN 1 ELSE 0 END AS [HasUnmatchedDelivery],
+
+        d.OGBins              AS [Deliveries.SumBinsDelivered],
+        d.OGBins_KG           AS [Deliveries.SumKgDelivered],
+
+        (COALESCE(d.OGBins_KG, 0) / 1000.0) AS [Actual_Ton_Delivered],
+        CASE WHEN p.U_Hectars > 0 THEN (COALESCE(d.OGBins_KG, 0) / 1000.0) / p.U_Hectars ELSE 0 END AS [Actual ton/Ha],
+        CASE WHEN p.TreeCount > 0 THEN COALESCE(d.OGBins_KG, 0) / p.TreeCount ELSE 0 END AS [Actual kg/Tree],
+
+        TargetData.TargetTonHa        AS [Target ton/Ha],
+        (COALESCE(TargetData.TargetTonHa, 0) * COALESCE(p.U_Hectars, 0)) AS [Target Ton],
+        CASE WHEN p.TreeCount > 0 THEN (COALESCE(TargetData.TargetTonHa, 0) * 1000.0 * p.U_Hectars) / p.TreeCount ELSE 0 END AS [Target kg/Tree],
+
+        CASE WHEN p.U_Hectars > 0 THEN (COALESCE(d.OGBins_KG, 0) / 1000.0) - (COALESCE(TargetData.TargetTonHa, 0) * p.U_Hectars) ELSE 0 END AS [Difference Ton],
+        CASE WHEN p.U_Hectars > 0 THEN (COALESCE(d.OGBins_KG, 0) / 1000.0) / p.U_Hectars - COALESCE(TargetData.TargetTonHa, 0) ELSE 0 END AS [Difference ton/Ha],
+        CASE WHEN p.TreeCount > 0 THEN (COALESCE(d.OGBins_KG, 0) / p.TreeCount) - (COALESCE(TargetData.TargetTonHa, 0) * 1000.0 * p.U_Hectars) / p.TreeCount ELSE 0 END AS [Difference kg/Tree],
+
+        CASE 
+            WHEN p.TreeCount > 0 AND (COALESCE(TargetData.TargetTonHa, 0) * 1000.0 * p.U_Hectars) > 0 
+                THEN (COALESCE(d.OGBins_KG, 0) / p.TreeCount) / ((COALESCE(TargetData.TargetTonHa, 0) * 1000.0 * p.U_Hectars) / p.TreeCount)
+            ELSE 0 
+        END AS [% of Target],
+
+        CASE
+            WHEN p.Match_Key IS NOT NULL AND d.Match_Key IS NULL THEN N'Geen Lewering'
+            WHEN COALESCE(p.Age, 0) <= 3 THEN N'Jong Blok'
+            WHEN COALESCE(TargetData.TargetTonHa, 0) = 0 THEN N'No Target'
+            WHEN (CASE 
+                    WHEN p.TreeCount > 0 AND (COALESCE(TargetData.TargetTonHa, 0) * 1000.0 * p.U_Hectars) > 0 
+                        THEN (COALESCE(d.OGBins_KG, 0) / p.TreeCount) / ((COALESCE(TargetData.TargetTonHa, 0) * 1000.0 * p.U_Hectars) / p.TreeCount)
+                    ELSE 0 
+                  END) < 0.75 THEN N'Krities'
+            WHEN (CASE 
+                    WHEN p.TreeCount > 0 AND (COALESCE(TargetData.TargetTonHa, 0) * 1000.0 * p.U_Hectars) > 0 
+                        THEN (COALESCE(d.OGBins_KG, 0) / p.TreeCount) / ((COALESCE(TargetData.TargetTonHa, 0) * 1000.0 * p.U_Hectars) / p.TreeCount)
+                    ELSE 0 
+                  END) < 0.85 THEN N'Onder Produksie'
+            WHEN (CASE 
+                    WHEN p.TreeCount > 0 AND (COALESCE(TargetData.TargetTonHa, 0) * 1000.0 * p.U_Hectars) > 0 
+                        THEN (COALESCE(d.OGBins_KG, 0) / p.TreeCount) / ((COALESCE(TargetData.TargetTonHa, 0) * 1000.0 * p.U_Hectars) / p.TreeCount)
+                    ELSE 0 
+                  END) < 1.00 THEN N'Stabiel'
+            ELSE N'Optimaal'
+        END AS [Status],
+
+        CASE
+            WHEN COALESCE(p.Age, 0) <= 3 THEN N'Jong Blok'
+            WHEN COALESCE(p.Age, 0) <= 6 THEN N'Opkomend'
+            WHEN COALESCE(p.Age, 0) <= 10 THEN N'Volwasse'
+            ELSE N'Ouer'
+        END AS [Tree_Stages],
+
+        d.Season              AS Del_Season,
+        d.Delivery_Date,
+        d.Del_Number,
+        d.Run_Number,
+        d.Producer            AS Del_Producer,
+        d.Tipe,
+        d.PUC                 AS Del_PUC,
+        d.Orchard             AS Del_Orchard,
+        d.Delivered_Packhouse,
+        d.Variety             AS Del_Variety,
+        d.OGBins              AS Del_OGBins,
+        d.OGBins_KG           AS Del_OGBins_KG,
+        d.Orchard_DocEntry
+
+    FROM (SELECT * FROM ProjectionRanked WHERE ProjectionRow = 1) p
+    FULL OUTER JOIN DeliveryGrouped d
+      ON p.Match_Key COLLATE Latin1_General_CI_AS = d.Match_Key COLLATE Latin1_General_CI_AS
+      
+    OUTER APPLY (
+        SELECT TOP 1 
+            COALESCE(
+                CASE
+                    WHEN FB.FruitCode IS NOT NULL AND p.Age > 40 THEN
+                        (COALESCE(
+                            CASE WHEN p.Age > 10 THEN V.U_Great10 WHEN p.Age = 10 THEN V.U_10Years WHEN p.Age = 9 THEN V.U_9Years WHEN p.Age = 8 THEN V.U_8Years WHEN p.Age = 7 THEN V.U_7Years WHEN p.Age = 6 THEN V.U_6Years WHEN p.Age = 5 THEN V.U_5Years WHEN p.Age = 4 THEN V.U_4Years WHEN p.Age = 3 THEN V.U_3Years WHEN p.Age = 2 THEN V.U_2Years WHEN p.Age = 1 THEN V.U_1Years ELSE 100.0 END
+                        , 100.0) / 100.0) * 0.8 * COALESCE(FB.BenchmarkTonHa, 0)
+                    WHEN FB.FruitCode IS NOT NULL THEN
+                        (COALESCE(
+                            CASE WHEN p.Age > 10 THEN V.U_Great10 WHEN p.Age = 10 THEN V.U_10Years WHEN p.Age = 9 THEN V.U_9Years WHEN p.Age = 8 THEN V.U_8Years WHEN p.Age = 7 THEN V.U_7Years WHEN p.Age = 6 THEN V.U_6Years WHEN p.Age = 5 THEN V.U_5Years WHEN p.Age = 4 THEN V.U_4Years WHEN p.Age = 3 THEN V.U_3Years WHEN p.Age = 2 THEN V.U_2Years WHEN p.Age = 1 THEN V.U_1Years ELSE 100.0 END
+                        , 100.0) / 100.0) * COALESCE(FB.BenchmarkTonHa, 0)
+                    ELSE 0.0
+                END, 0
+            ) AS TargetTonHa
+        FROM GHS_FxApps.dbo.FruitBenchmarks FB
+        LEFT JOIN GHC_SBO.dbo.[@VARIETY] V ON V.Code COLLATE database_default = RIGHT(FB.FruitCode, 3)
+        WHERE p.FruitCode IS NOT NULL 
+          -- REMOVED SEASON MATCH SO IT USES THE 2026 BASELINE FOR ALL YEARS
+          AND TRIM(FB.FruitCode) COLLATE Latin1_General_CI_AS = TRIM(p.FruitCode) COLLATE Latin1_General_CI_AS
+        ORDER BY FB.Season DESC
+    ) AS TargetData
+
+    WHERE (@OnlyUnmatched = 0
+           OR p.Match_Key IS NULL
+           OR d.Match_Key IS NULL)
+    ORDER BY COALESCE(p.Match_Key, d.Match_Key) COLLATE Latin1_General_CI_AS,
+             d.Delivery_Date;
+
+END

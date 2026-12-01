@@ -2,7 +2,6 @@
 
 import { AppSidebar } from '@/components/layout/app-sidebar';
 import { Sidebar, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
-import { ReactNode } from 'react';
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (

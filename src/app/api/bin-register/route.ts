@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/auth';
 import { executeQuery } from '@/lib/mssql';
+import { producerBinFilter, resolveProducerScope } from '@/lib/producer-scope';
 
 interface BinRegisterRow {
   Orchard: string;
@@ -24,12 +25,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const userType = (session.user as any).userType;
-    const clientNumber = (session.user as any).clientNumber;
-
-    if (!userType) {
-      return NextResponse.json({ error: 'No role assigned' }, { status: 403 });
-    }
+    const scope = resolveProducerScope(session.user, request.nextUrl.searchParams.get('producer'));
+    if (scope.error) return NextResponse.json({ error: scope.error }, { status: scope.status });
 
     let season = request.nextUrl.searchParams.get('season');
     if (!season) {
@@ -46,30 +43,24 @@ export async function GET(request: NextRequest) {
 
     let rows: BinRegisterRow[];
 
-    if (userType === 'Admin' || userType === 'Employee') {
+    if (!scope.clientNumber) {
       rows = await executeQuery<BinRegisterRow>(`
         SELECT Orchard, PACKHOUSE, Cultivar, Variety, Bins, BinsKG, RunDate, RunPackhouse
         FROM dbo.vBinRegister
         WHERE SEASON = @season
         ORDER BY RunDate DESC, Orchard, PACKHOUSE
       `, { season });
-    } else if (userType === 'Producer') {
-      if (!clientNumber) {
-        return NextResponse.json({ error: 'No client number found' }, { status: 403 });
-      }
-
+    } else {
       rows = await executeQuery<BinRegisterRow>(
         `
         SELECT Orchard, PACKHOUSE, Cultivar, Variety, Bins, BinsKG, RunDate, RunPackhouse
-        FROM dbo.vBinRegister
-        WHERE CLIENT = @clientNumber
+        FROM dbo.vBinRegister AS bins
+        WHERE ${producerBinFilter}
           AND SEASON = @season
         ORDER BY RunDate DESC, Orchard, PACKHOUSE
       `,
-        { clientNumber, season }
+        { clientNumber: scope.clientNumber, season }
       );
-    } else {
-      return NextResponse.json({ error: 'No role assigned' }, { status: 403 });
     }
 
     return NextResponse.json({ data: rows });

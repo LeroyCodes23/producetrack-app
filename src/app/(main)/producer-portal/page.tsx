@@ -1,41 +1,58 @@
 
 import { headers } from "next/headers";
 import { auth } from "@/auth";
+import type { JourneyBin, PalletJourney } from "@/lib/types";
 import ProducerPortalClient from "./client";
 
-async function getBinRegisterData(season?: string) {
+async function getReportData<T>(
+    path: string, season: string, producer: string, label: string,
+): Promise<{ data: T[]; error: string | null }> {
     try {
         const headersList = await headers();
         const cookieHeader = headersList.get("cookie") || "";
         const baseUrl = process.env.AUTH_URL || "http://localhost:3000";
 
-        const seasonQuery = season ? `?season=${encodeURIComponent(season)}` : "";
-        const res = await fetch(`${baseUrl}/api/bin-register${seasonQuery}`, {
+        const seasonQuery = `?${new URLSearchParams({ season, producer })}`;
+        const res = await fetch(`${baseUrl}${path}${seasonQuery}`, {
             headers: { cookie: cookieHeader },
             cache: "no-store",
         });
 
         if (!res.ok) {
-            console.error("Failed to fetch bin register:", await res.text());
-            return [];
+            console.error(`Failed to fetch ${label}:`, await res.text());
+            return { data: [], error: `Unable to load ${label} data. Please try again.` };
         }
 
         const json = await res.json();
-        return json.data || [];
+        if (!Array.isArray(json.data)) {
+            throw new Error(`Unexpected ${label} response`);
+        }
+        return { data: json.data, error: null };
     } catch (err) {
-        console.error("Error fetching bin register:", err);
-        return [];
+        console.error(`Error fetching ${label}:`, err);
+        return { data: [], error: `Unable to load ${label} data. Please try again.` };
     }
 }
 
 export default async function ProducerPortalPage({
     searchParams,
 }: {
-    searchParams: Promise<{ season?: string | string[] }>;
+    searchParams: Promise<{ season?: string | string[]; producer?: string | string[] }>;
 }) {
-    const { season: seasonParam } = await searchParams;
+    const { season: seasonParam, producer: producerParam } = await searchParams;
     const season = Array.isArray(seasonParam) ? seasonParam[0] : seasonParam;
-    const binData = await getBinRegisterData(season);
+    const session = await auth();
+    const role = session?.user?.userType;
+    const requestedProducer = Array.isArray(producerParam) ? producerParam[0] : producerParam;
+    const producer = role === "Producer"
+        ? session?.user?.clientNumber?.trim()
+        : role === "Admin" || role === "Employee" ? requestedProducer?.trim() : undefined;
+    const [binResult, palletResult] = season && producer
+        ? await Promise.all([
+            getReportData<JourneyBin>("/api/bin-register", season, producer, "bin"),
+            getReportData<PalletJourney>("/api/pallet-journey", season, producer, "pallet"),
+        ])
+        : [{ data: [], error: null }, { data: [], error: null }];
 
   return (
     <div className="space-y-4">
@@ -57,7 +74,14 @@ export default async function ProducerPortalPage({
                 Track your produce from farm to destination.
                 </p>
             </div>
-            <ProducerPortalClient journeyBins={binData} palletJourney={[]} season={season} />
+            <ProducerPortalClient
+                journeyBins={binResult.data}
+                binError={binResult.error}
+                palletJourney={palletResult.data}
+                palletError={palletResult.error}
+                season={season}
+                selectedProducer={producer}
+            />
         </div>
     </div>
   );

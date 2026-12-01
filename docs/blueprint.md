@@ -3,7 +3,7 @@
 ## Core Features:
 
 - Dashboard: Display key metrics such as total PUCs, total harvested (tons), average packout percentage, and total export value.
-- Producer Portal: Provide a portal for producers to manage their information and access relevant tools.
+- Producer Portal: Provide season-based, producer-scoped dashboard summaries and bin and pallet journey views. Admins and employees can select a producer; producer accounts are restricted to their own client number. The pallet view is a partial listing of payment-linked pallets with unambiguous producer-orchard mappings until the QX Pallets journey source is available. Packout and Cartons are reporting placeholders.
 - Producers: Enable management of producer data and related information.
 - PUC Management: Manage Produce Unit Codes (PUCs) including creation, tracking, and updates.
 - Inspections: Schedule, record, and manage inspections of produce at various stages.

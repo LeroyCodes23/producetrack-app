@@ -19,6 +19,7 @@ import {
   BarChart3,
   Scaling,
   LineChart,
+  Coins,
   Settings,
   UserCircle,
   LogOut,
@@ -44,6 +45,7 @@ const analysisNav = [
   { name: "Reports", href: "/reports", icon: BarChart3, roles: ['admin', 'employee', 'producer'] },
   { name: "Size Per Mass", href: "/size-per-mass", icon: Scaling, roles: ['admin', 'employee', 'producer'] },
   { name: "Demand Analysis", href: "/demand-analysis", icon: LineChart, roles: ['admin', 'employee', 'producer'] },
+  { name: "Farm Economics", href: "/farm-economics", icon: Coins, roles: ['admin', 'employee', 'producer'] },
 ];
 
 const userNav = [

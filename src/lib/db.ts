@@ -13,24 +13,38 @@ const baseConfig: sql.config = {
 
 // cache pools by a key to avoid recreating connections
 const pools: Record<string, sql.ConnectionPool | undefined> = {};
+const pendingPools: Record<string, Promise<sql.ConnectionPool> | undefined> = {};
 
-export async function getPool(database?: string): Promise<sql.ConnectionPool> {
+export async function getPool(database?: string, requestTimeout?: number): Promise<sql.ConnectionPool> {
   const dbName = database || baseConfig.database || '';
+  const key = requestTimeout === undefined ? dbName : `${dbName}:timeout:${requestTimeout}`;
 
-  if (pools[dbName]) {
-    try {
-      if (pools[dbName]!.connected) return pools[dbName]!;
-      await pools[dbName]!.connect();
-      return pools[dbName]!;
-    } catch (err) {
-      pools[dbName] = undefined;
+  if (pendingPools[key]) return pendingPools[key]!;
+
+  const connect = async () => {
+    if (pools[key]) {
+      try {
+        if (pools[key]!.connected) return pools[key]!;
+        await pools[key]!.connect();
+        return pools[key]!;
+      } catch {
+        pools[key] = undefined;
+      }
     }
-  }
 
-  const cfg: sql.config = { ...baseConfig, database: dbName };
-  const pool = await sql.connect(cfg);
-  pools[dbName] = pool;
-  return pool;
+    const cfg: sql.config = { ...baseConfig, database: dbName, requestTimeout };
+    const pool = requestTimeout === undefined
+      ? await sql.connect(cfg)
+      : await new sql.ConnectionPool(cfg).connect();
+    pools[key] = pool;
+    return pool;
+  };
+  pendingPools[key] = connect();
+  try {
+    return await pendingPools[key]!;
+  } finally {
+    pendingPools[key] = undefined;
+  }
 }
 
 export default sql;
@@ -62,7 +76,7 @@ export async function getPoolFromEnv(prefix = 'DB', fallbackDatabase?: string) {
     if (pools[dbName]!.connected) return pools[dbName]!;
     await pools[dbName]!.connect();
     return pools[dbName]!;
-  } catch (err) {
+  } catch {
     const pool = await sql.connect(cfg);
     pools[dbName] = pool;
     return pool;
@@ -78,7 +92,7 @@ export async function getPoolFromConnectionString(connStr: string): Promise<sql.
       if (pools[key]!.connected) return pools[key]!;
       await pools[key]!.connect();
       return pools[key]!;
-    } catch (err) {
+    } catch {
       pools[key] = undefined;
     }
   }

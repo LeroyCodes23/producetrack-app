@@ -1,19 +1,19 @@
 'use client';
 
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
-import { ChartContainer, ChartTooltip, ChartTooltipContent, ChartLegend, ChartLegendContent } from "@/components/ui/chart";
+import { LineChart, Line, XAxis, YAxis, CartesianGrid } from 'recharts';
+import { ChartContainer, ChartTooltip, ChartTooltipContent, ChartLegend, ChartLegendContent, type ChartConfig } from "@/components/ui/chart";
 
 interface LineChartProps {
-  data: any[];
-  config: any;
+  data: Record<string, string | number>[];
+  config: ChartConfig;
+  xAxisKey: string;
 }
 
-export default function ReusableLineChart({ data, config }: LineChartProps) {
-  const lines = Object.keys(config).filter(key => key !== 'xAxis');
+export default function ReusableLineChart({ data, config, xAxisKey }: LineChartProps) {
+  const lines = Object.keys(config);
 
   return (
     <ChartContainer config={config} className="w-full h-full">
-      <ResponsiveContainer width="100%" height="100%">
         <LineChart
           data={data}
           margin={{
@@ -25,7 +25,7 @@ export default function ReusableLineChart({ data, config }: LineChartProps) {
         >
           <CartesianGrid vertical={false} />
           <XAxis
-            dataKey={config.xAxis.dataKey}
+            dataKey={xAxisKey}
             tickLine={false}
             axisLine={false}
             tickMargin={8}
@@ -52,7 +52,6 @@ export default function ReusableLineChart({ data, config }: LineChartProps) {
             />
           ))}
         </LineChart>
-      </ResponsiveContainer>
     </ChartContainer>
   );
 }

@@ -17,8 +17,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const userType = (session.user as any).userType;
-    const clientNumber = (session.user as any).clientNumber;
+    const userType = session.user.userType;
+    const clientNumber = session.user.clientNumber;
     const requestedSeason = request.nextUrl.searchParams.get('season');
 
     if (!userType) {

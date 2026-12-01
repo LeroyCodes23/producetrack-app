@@ -19,10 +19,10 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@/components/ui/select';
 import { PlusCircle, Search } from "lucide-react";
 import { Input } from '@/components/ui/input';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { useAuth } from '@/contexts/auth-context';
 
 interface SensusData {
+    [key: string]: string | number | null | undefined;
     FatherCard: string;
     CardName: string;
     FarmName: string;
@@ -47,6 +47,18 @@ interface SensusData {
   Released?: number;        // 0 or 1
   FruitGrp?: string | null; // may be null
 }
+
+type PdfWindow = Window & {
+  html2canvas?: (element: HTMLElement, options: { scale: number }) => Promise<HTMLCanvasElement>;
+  jspdf?: {
+    jsPDF: new (orientation: string, unit: string, format: string) => {
+      internal: { pageSize: { getWidth: () => number; getHeight: () => number } };
+      addImage: (data: string, format: string, x: number, y: number, width: number, height: number) => void;
+      addPage: () => void;
+      save: (filename: string) => void;
+    };
+  };
+};
 
 export default function SensusTable() {
   const { user } = useAuth();
@@ -87,9 +99,9 @@ export default function SensusTable() {
         }
         const json = await response.json();
         setSensusData(json.data ?? []);
-      } catch (error: any) {
+      } catch (error: unknown) {
         console.error(error);
-        setError(error.message || 'An unexpected error occurred.');
+        setError(error instanceof Error ? error.message : 'An unexpected error occurred.');
       } finally {
         setIsLoading(false);
       }
@@ -103,7 +115,7 @@ export default function SensusTable() {
       return sensusData;
     }
     const q = String(searchTerm).toLowerCase();
-    const normalize = (v: any) => String(v ?? '').toLowerCase();
+    const normalize = (v: unknown) => String(v ?? '').toLowerCase();
 
     return sensusData.filter(item =>
       normalize(item.FatherCard).includes(q) ||
@@ -114,9 +126,9 @@ export default function SensusTable() {
   }, [searchTerm, sensusData]);
 
   // helper to pick the first non-empty value from possible column names
-  const pickField = (item: any, ...keys: string[]) => {
+  const pickField = (item: SensusData, ...keys: string[]) => {
     for (const k of keys) {
-      const v = (item as any)[k];
+      const v = item[k];
       if (v !== undefined && v !== null && String(v) !== '') return String(v);
     }
     return 'N/A';
@@ -187,7 +199,8 @@ export default function SensusTable() {
     document.body.appendChild(container);
 
     const loadScript = (src: string) => new Promise<void>((resolve, reject) => {
-      if ((window as any).html2canvas && (window as any).jspdf) return resolve();
+      const pdfWindow = window as PdfWindow;
+      if (pdfWindow.html2canvas && pdfWindow.jspdf) return resolve();
       const s = document.createElement('script');
       s.src = src;
       s.onload = () => resolve();
@@ -200,10 +213,8 @@ export default function SensusTable() {
       await loadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
       await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
 
-      // @ts-ignore
-      const html2canvas = (window as any).html2canvas;
-      // @ts-ignore
-      const { jsPDF } = (window as any).jspdf || (window as any).jspdf || (window as any).jspdf || {};
+      const { html2canvas, jspdf } = window as PdfWindow;
+      const jsPDF = jspdf?.jsPDF;
       if (!html2canvas || !jsPDF) throw new Error('Required libraries not available');
 
       // Multi-page PDF rendering: slice the table if too tall
@@ -259,7 +270,7 @@ export default function SensusTable() {
         const url = new URL(p, window.location.origin).href;
         const res = await fetch(url, { method: 'HEAD' });
         if (res.ok) return url;
-      } catch (e) {
+      } catch {
         // ignore and try next
       }
     }
@@ -317,7 +328,7 @@ export default function SensusTable() {
     ];
     const numberColumns = new Set([13, 14, 15, 16, 17]); // 1-based column index
 
-    const toNumber = (v: any) => {
+    const toNumber = (v: string | number | null | undefined) => {
       if (v === null || v === undefined || v === '') return null;
       const n = Number(v);
       return Number.isNaN(n) ? null : n;

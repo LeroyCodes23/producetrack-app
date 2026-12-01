@@ -9,8 +9,8 @@ import locationTrackingData from './data/Location_Tracking.json';
 import palletJourneyData from './data/Pallet_Journey.json';
 
 const getVarietyName = (varietyCode: string): string => {
-  for (const category in fruitVarieties) {
-    const variety = (fruitVarieties as any)[category].find((v: any) => v.Variety === varietyCode);
+  for (const category of Object.values(fruitVarieties)) {
+    const variety = category.find((v) => v.Variety === varietyCode);
     if (variety) {
       return variety.Description;
     }
@@ -20,7 +20,7 @@ const getVarietyName = (varietyCode: string): string => {
 
 export const commodities: Record<string, { Variety: string, Description: string }[]> = fruitVarieties;
 
-export const producers: Producer[] = producerInfo.ProducerInfo.map((p: any, index: number) => ({
+export const producers: Producer[] = producerInfo.ProducerInfo.map((p, index: number) => ({
     id: p.producer_id || `prod-${index}`,
     name: p.producer_name,
     pucCount: p.puc_codes.length,

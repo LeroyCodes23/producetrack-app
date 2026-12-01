@@ -7,7 +7,7 @@ export default async function Home() {
   if (!session?.user) {
     redirect('/login');
   }
-  const userType = (session.user as any).userType;
+  const userType = (session.user as typeof session.user & { userType?: unknown }).userType;
   
   // Admin AND Employee → dashboard
   if (userType === 'Admin' || userType === 'Employee') {
