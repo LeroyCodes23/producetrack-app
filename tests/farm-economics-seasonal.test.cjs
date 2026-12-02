@@ -184,11 +184,11 @@ test("seasonal cache isolates producers and seasons, revalidates, and never cach
   assert.equal(calls.length, 9);
 });
 
-test("seasonal aggregates use arithmetic averages, include extra statuses and handle zero", () => {
+test("seasonal aggregates use hectare-weighted ton/ha, include extra statuses and handle missing values", () => {
   const data = [
     row("A"),
-    row("A", { Status: "Critical", U_Hectars: 8, Bins_Delivered: 2, "Actual ton/Ha": 30, "Target ton/Ha": 60 }),
-    row("A", { Status: "Geen Lewering", "Actual ton/Ha": 0, "Target ton/Ha": 0 }),
+    row("A", { Status: "Critical", U_Hectars: 8, Bins_Delivered: 2, Actual_Ton: 240, "Target Ton": 480, "Actual ton/Ha": 30, "Target ton/Ha": 60 }),
+    row("A", { Status: "Geen Lewering", Actual_Ton: 0, "Target Ton": 0, "Actual ton/Ha": 0, "Target ton/Ha": 0 }),
   ];
   const kpis = calculateSeasonalKPIs(data);
   assert.equal(kpis.totalOrchards, 3);
@@ -196,10 +196,12 @@ test("seasonal aggregates use arithmetic averages, include extra statuses and ha
   assert.equal(kpis.totalHa, 12);
   assert.equal(kpis.totalBearingHa, 12);
   assert.equal(kpis.totalBinsDelivered, 22);
+  assert.equal(kpis.avgTonHa, 260 / 12);
+  assert.equal(kpis.avgTargetTonHa, 520 / 12);
   assert.equal(kpis.percentTarget, 50);
-  assert.equal(calculateSeasonalKPIs([]).percentTarget, 0);
-  assert.equal(calculateSeasonalKPIs([row("A", { "Target ton/Ha": 0 })]).percentTarget, 0);
-  assert.equal(calculateSeasonalKPIs([row("A", { "Target ton/Ha": null })]).percentTarget, null);
+  assert.equal(calculateSeasonalKPIs([]).percentTarget, null);
+  assert.equal(calculateSeasonalKPIs([row("A", { "Target Ton": 0 })]).percentTarget, 0);
+  assert.equal(calculateSeasonalKPIs([row("A", { "Target Ton": null })]).percentTarget, null);
   const statuses = calculateStatusSummary(data);
   assert.equal(statuses.find((s) => s.status === "Critical").count, 2);
   assert.equal(statuses.find((s) => s.status === "No Delivery").count, 1);
@@ -278,15 +280,20 @@ test("production KPIs count unique producer/PUC/orchards and aggregate all rows"
     row("A", { PUC: "OTHER", U_Hectars: 4, "Actual ton/Ha": 40, "Target ton/Ha": 50, Actual_Ton: 40, "Target Ton": 50 }),
   ];
   assert.deepEqual(calculateProductionKPIs(data), {
-    totalOrchards: 3, totalHa: 10, currentTonHa: 25, targetTonHa: 35,
-    varianceTonHa: -10, percentTarget: 25 / 35 * 100,
+    totalOrchards: 3, totalHa: 10, currentTonHa: 14, targetTonHa: 20,
+    varianceTonHa: -6, percentTarget: 70,
     currentTons: 140, targetTons: 200, varianceTons: -60,
   });
   const missing = calculateProductionKPIs([row("A", { PUC: null, "Target Ton": null })]);
   assert.equal(missing.totalOrchards, null);
   assert.equal(missing.targetTons, null);
+  assert.equal(missing.targetTonHa, null);
+  assert.equal(missing.percentTarget, null);
   assert.equal(missing.varianceTons, null);
-  assert.equal(calculateProductionKPIs([row("A", { "Target ton/Ha": 0 })]).percentTarget, null);
+  assert.equal(calculateProductionKPIs([row("A", { "Target Ton": 0 })]).percentTarget, null);
+  assert.equal(calculateProductionKPIs([row("A", { U_Hectars: 0 })]).currentTonHa, null);
+  assert.equal(calculateProductionKPIs([row("A", { U_Hectars: null })]).targetTonHa, null);
+  assert.equal(calculateProductionKPIs([row("A", { Actual_Ton: null })]).varianceTonHa, null);
   assert.throws(() => calculateProductionKPIs([row("A", { Actual_Ton: NaN })]), /Invalid numeric field/);
 });
 

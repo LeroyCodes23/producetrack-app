@@ -106,13 +106,17 @@ function averageSeasonalField(data: OrchardSeasonalSummary[], field: NumericFiel
   return total === null ? null : data.length ? total / data.length : 0;
 }
 
+function weightedTonHa(totalTons: number | null, totalHa: number | null): number | null {
+  return totalTons === null || totalHa === null || totalHa <= 0 ? null : totalTons / totalHa;
+}
+
 export function calculateSeasonalKPIs(data: OrchardSeasonalSummary[]) {
   const totalOrchards = data.length;
   const sum = (field: NumericField) => sumSeasonalField(data, field);
   const average = (field: NumericField) => averageSeasonalField(data, field);
   const totalHa = sum("U_Hectars");
-  const avgTonHa = average("Actual ton/Ha");
-  const avgTargetTonHa = average("Target ton/Ha");
+  const avgTonHa = weightedTonHa(sum("Actual_Ton"), totalHa);
+  const avgTargetTonHa = weightedTonHa(sum("Target Ton"), totalHa);
   return {
     totalOrchards,
     criticalOrchards: data.filter((row) => seasonalStatus(row.Status).status === "Critical").length,
@@ -132,13 +136,14 @@ export function calculateProductionKPIs(data: OrchardSeasonalSummary[]) {
   const totalOrchards = hasMissingIdentity ? null : new Set(
     data.map((row) => JSON.stringify([row.Pad_Producer.trim(), row.PUC?.trim(), row.Orchard?.trim()]))
   ).size;
-  const currentTonHa = averageSeasonalField(data, "Actual ton/Ha");
-  const targetTonHa = averageSeasonalField(data, "Target ton/Ha");
+  const totalHa = sumSeasonalField(data, "U_Hectars");
   const currentTons = sumSeasonalField(data, "Actual_Ton");
   const targetTons = sumSeasonalField(data, "Target Ton");
+  const currentTonHa = weightedTonHa(currentTons, totalHa);
+  const targetTonHa = weightedTonHa(targetTons, totalHa);
   return {
     totalOrchards,
-    totalHa: sumSeasonalField(data, "U_Hectars"),
+    totalHa,
     currentTonHa,
     targetTonHa,
     varianceTonHa: currentTonHa === null || targetTonHa === null ? null : currentTonHa - targetTonHa,
